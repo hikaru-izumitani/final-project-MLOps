@@ -12,7 +12,9 @@ dependencies = [
     "numpy>=2.5.5",
     "pandas>=3.1.1",
     "scikit-learn>=1.9.1",
+    "shap>=0.54.1",
     "sqlalchemy>=2.1.9",
+    "umap-learn[parametric-umap]>=0.6.0",
 ]
 
 [project.scripts]

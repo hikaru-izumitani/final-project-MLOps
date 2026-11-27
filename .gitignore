@@ -33,3 +33,10 @@ ENV/
 mlruns/
 mlartifacts/
 *.db
+
+# Sample
+data6580_hw-LLM_base/
+outputs/
+
+# Data
+data/
