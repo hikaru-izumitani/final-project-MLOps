@@ -2,12 +2,12 @@
 # mlflow quickstart https://mlflow.org/docs/latest/ml/getting-started/quickstart/
 # iris dataset https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_iris.html
 #import pandas as pd
-from sklearn import datasets
-from sklearn.model_selection import train_test_split
-from sklearn.linear_model import LogisticRegression
 #from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
-
 import mlflow
+from sklearn import datasets
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import train_test_split
+
 mlflow.set_tracking_uri("http://127.0.0.1:8080")
 mlflow.set_experiment("classification_experiment")
 

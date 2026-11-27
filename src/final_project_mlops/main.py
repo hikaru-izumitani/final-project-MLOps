@@ -1,7 +1,7 @@
 import mlflow.sklearn
 from fastapi import FastAPI, HTTPException
-from sqlalchemy import String, create_engine, JSON, select
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, Session
+from sqlalchemy import JSON, String, create_engine, select
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 app = FastAPI()
 
