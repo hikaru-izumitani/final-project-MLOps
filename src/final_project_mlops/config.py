@@ -1,8 +1,11 @@
 """Model settings the API needs besides the MLflow artifact itself.
 
 Like MODELS in the course's config.py, keyed by registered model name. The
-values match what training/generate_sba_model.py prints after registration.
-A version listed under "versions" overrides the defaults for that version only.
+values match what the training scripts print after registration.
+Only versions listed under "versions" are served and warmed up at startup;
+comment one out to take it offline. A version's entry overrides the defaults for
+that version only; explainer_path is per version because each training run
+registers its own explainer.
 """
 from __future__ import annotations
 
@@ -13,9 +16,15 @@ MODELS: dict[str, dict[str, Any]] = {
         "model_type": "BINARY_CLASSIFICATION",
         "threshold": 0.5,
         "labels": ["paid_in_full", "charged_off"],
-        "versions": {},          # e.g. {"3": {"threshold": 0.3}}
+        "versions": {
+            #"1": {"explainer_path": "sba-default-explainer/1"},
+            "2": {"explainer_path": "sba-default-explainer/2"},
+        },
     },
     "california-housing": {
         "model_type": "REGRESSION",   # no threshold or labels: the value is the result
+        "versions": {
+            "1": {"explainer_path": "california-housing-explainer/1"},
+        },
     },
 }

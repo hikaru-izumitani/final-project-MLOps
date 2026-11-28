@@ -1,7 +1,8 @@
 """Gateway to the database (outbound adapter), in the Repository pattern.
 
 Implements the PredictionRepository port in domain/ports.py with SQLAlchemy.
-dataclass <-> SQLAlchemy conversion lives here and nowhere else.
+dataclass <-> SQLAlchemy conversion (the course's to_sql / from_sql) lives here
+and nowhere else.
 """
 from __future__ import annotations
 
@@ -12,8 +13,8 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from final_project_mlops.adapters.db.orm import Base, PredictionRow
-from final_project_mlops.domain.models import Model, Prediction
+from final_project_mlops.adapters.db.orm import Base, ModelSQL, PredictionSQL, ShapSQL
+from final_project_mlops.domain.models import Model, Prediction, Shap
 
 
 def make_session_factory(database_url: str) -> sessionmaker[Session]:
@@ -42,13 +43,9 @@ class SqlPredictionRepository:
     def save(self, prediction: Prediction) -> None:
         if prediction.model is None:
             raise ValueError("cannot save a prediction without a model")
-        model = prediction.model
-        self.session.merge(PredictionRow(                       # dataclass -> row
+        model_sql = self._model_row(prediction.model)
+        self.session.merge(PredictionSQL(                       # dataclass -> row
             id=prediction.id,
-            model_id=model.id,
-            model_name=model.name,
-            model_version=model.version,
-            model_type=model.type,
             features=prediction.features,
             score=prediction.score,
             threshold=prediction.threshold,
@@ -58,23 +55,29 @@ class SqlPredictionRepository:
             actual_numeric=prediction.actual_numeric,
             updated=prediction.updated,
             created=prediction.created,
+            model_id=model_sql.id,
+            shaps=[
+                ShapSQL(id=shap.id, label=shap.label, shap_values=shap.shap_values)
+                for shap in prediction.shap_values
+            ],
         ))
         self.session.commit()
 
     def get(self, prediction_id: str) -> Prediction | None:
-        row = self.session.get(PredictionRow, prediction_id)
+        row = self.session.get(PredictionSQL, prediction_id)
         if row is None:
             return None
-        model = Model(                                          # row -> dataclass
-            id=row.model_id,
-            name=row.model_name,
-            version=row.model_version,
-            type=row.model_type,
-            threshold=row.threshold,
-        )
-        return Prediction(
+        return Prediction(                                      # row -> dataclass
             id=row.id,
-            model=model,
+            model=Model(
+                id=row.model.id,
+                name=row.model.model_name,
+                version=row.model.model_version,
+                type=row.model.model_type,
+                threshold=row.threshold,
+                updated=_as_utc(row.model.updated),
+                created=_as_utc(row.model.created),
+            ),
             features=row.features,
             score=row.score,
             threshold=row.threshold,
@@ -82,6 +85,24 @@ class SqlPredictionRepository:
             label_numeric=row.label_numeric,
             actual_str=row.actual_str,
             actual_numeric=row.actual_numeric,
+            shap_values=[Shap(id=s.id, label=s.label, shap_values=s.shap_values) for s in row.shaps],
             updated=_as_utc(row.updated),
             created=_as_utc(row.created),
         )
+
+    def _model_row(self, model: Model) -> ModelSQL:
+        """The model's row, inserted on its first prediction and reused afterwards
+        (unlike the course code, which added a new models row for every prediction)."""
+        existing = self.session.get(ModelSQL, model.id)
+        if existing is not None:
+            return existing
+        row = ModelSQL(
+            id=model.id,
+            model_type=model.type,
+            model_name=model.name,
+            model_version=model.version,
+            updated=model.updated,
+            created=model.created,
+        )
+        self.session.add(row)
+        return row

@@ -24,6 +24,12 @@ class ModelRegistry(Protocol):
         ...
 
 
+class Explainer(Protocol):
+    def explain(self, model: Model, features: dict[str, float | None]) -> dict[str, float]:
+        """SHAP value per feature for one row. Raises ExplanationFailed."""
+        ...
+
+
 class PredictionRepository(Protocol):
     def save(self, prediction: Prediction) -> None: ...
 

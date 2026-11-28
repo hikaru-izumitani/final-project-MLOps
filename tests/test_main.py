@@ -10,9 +10,13 @@ from final_project_mlops.adapters.db.repository import (
     make_session_factory,
 )
 from final_project_mlops.bootstrap import get_controller
-from final_project_mlops.domain.errors import ModelNotFound, RegistryUnavailable
+from final_project_mlops.domain.errors import (
+    ExplanationFailed,
+    ModelNotFound,
+    RegistryUnavailable,
+)
 from final_project_mlops.domain.models import Model
-from final_project_mlops.domain.services import PredictionService
+from final_project_mlops.domain.services import ExplainerService, PredictionService
 from final_project_mlops.main import app
 
 URL = "/v1/sba-default/version/2/predict"
@@ -43,16 +47,28 @@ class FakeRegistry:
         return self._score
 
 
+class FakeExplainer:
+    def __init__(self, fail=False):
+        self.fail = fail
+
+    def explain(self, model, features):
+        if self.fail:
+            raise ExplanationFailed(
+                f"SHAP computation failed: explainer is not configured for model '{model.name}'")
+        return {name: round(0.01 * (i + 1), 2) for i, name in enumerate(features)}
+
+
 @pytest.fixture
 def client_with():
     """client_with(registry) -> TestClient whose controller uses that registry."""
     factory = make_session_factory("sqlite://")
 
-    def build(registry):
+    def build(registry, explainer=None):
         def controller():
             session = factory()
             try:
-                service = PredictionService(registry, SqlPredictionRepository(session))
+                service = PredictionService(registry, SqlPredictionRepository(session),
+                                            ExplainerService(explainer or FakeExplainer()))
                 yield PredictionController(service)
             finally:
                 session.close()
@@ -60,6 +76,7 @@ def client_with():
         app.dependency_overrides[get_controller] = controller
         return TestClient(app)
 
+    build.factory = factory
     yield build
     app.dependency_overrides.clear()
 
@@ -67,7 +84,7 @@ def client_with():
 def test_read_root_and_health():
     client = TestClient(app)
     assert client.get("/").json() == {"Hello": "World"}
-    assert client.get("/health").json() == {"status": "ok"}
+    assert client.get("/health").json()["status"] == "ok"
 
 
 def test_predict_then_get(client_with):
@@ -145,11 +162,12 @@ def test_regression_model_returns_value_as_label(client_with):
 
 
 def test_every_prediction_is_logged(client_with, caplog):
-    caplog.set_level("INFO", logger="final_project_mlops.domain.services")
+    caplog.set_level("INFO", logger="final_project_mlops.domain.services.prediction_service")
     body = client_with(FakeRegistry(score=0.62)).post(URL, json={"features": EXAMPLE_FEATURES}).json()
-    line = next(r.getMessage() for r in caplog.records if r.name == "final_project_mlops.domain.services")
+    line = next(r.getMessage() for r in caplog.records if r.name == "final_project_mlops.domain.services.prediction_service")
     for text in [body["id"], "model=sba-default", "version=2", "score=0.62", "label=charged_off", "'no_emp': 4.0"]:
         assert text in line
+    assert "shap={" in line
 
 
 def test_validation_failures_are_logged_and_keep_fastapi_response(client_with, caplog):
@@ -164,3 +182,38 @@ def test_domain_errors_are_logged(client_with, caplog):
     caplog.set_level("WARNING", logger="final_project_mlops.adapters.api.errors")
     client_with(FakeRegistry()).post("/v1/sba-default/version/9/predict", json={"features": EXAMPLE_FEATURES})
     assert any("-> 404" in r.getMessage() and "not registered" in r.getMessage() for r in caplog.records)
+
+
+def test_response_contains_shap_values_per_feature(client_with):
+    body = client_with(FakeRegistry()).post(URL, json={"features": EXAMPLE_FEATURES}).json()
+    assert body["label"] == "charged_off"
+    assert set(body["shap_values"]) == set(EXAMPLE_FEATURES)
+    assert body["shap_values"]["no_emp"] == 0.01
+
+
+def test_shap_values_are_stored_with_the_prediction(client_with):
+    client = client_with(FakeRegistry())
+    created = client.post(URL, json={"features": EXAMPLE_FEATURES}).json()
+    assert client.get(f"/predictions/{created['id']}").json()["shap_values"] == created["shap_values"]
+
+
+def test_shap_failure_returns_descriptive_error_and_saves_nothing(client_with):
+    from sqlalchemy import func, select
+
+    from final_project_mlops.adapters.db.orm import PredictionSQL
+
+    client = client_with(FakeRegistry(), explainer=FakeExplainer(fail=True))
+    response = client.post(URL, json={"features": EXAMPLE_FEATURES})
+    assert response.status_code == 500
+    assert response.json()["error"].startswith("SHAP computation failed: explainer is not configured")
+    with client_with.factory() as session:
+        assert session.scalar(select(func.count()).select_from(PredictionSQL)) == 0
+
+
+def test_startup_warms_up_models_and_health_reports_it(monkeypatch):
+    from final_project_mlops import main
+
+    report = [{"model": "sba-default", "version": "2", "status": "ok", "seconds": 2.7}]
+    monkeypatch.setattr(main, "warm_up", lambda: report)
+    with TestClient(main.create_app()) as client:          # "with" runs the lifespan
+        assert client.get("/health").json() == {"status": "ok", "warm_up": report}

@@ -3,6 +3,7 @@
 Settings come from environment variables:
     MLFLOW_TRACKING_URI   default http://127.0.0.1:8080
     DATABASE_URL          default sqlite:///predictions.db
+    WARM_UP_MODELS        default true; "false" skips loading models at startup
 Per-model settings (type, threshold, labels) come from config.MODELS.
 """
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from functools import lru_cache
+from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -20,11 +22,11 @@ from final_project_mlops.adapters.db.repository import (
 )
 from final_project_mlops.adapters.mlflow_gateway import MlflowGateway
 from final_project_mlops.config import MODELS
-from final_project_mlops.domain.services import PredictionService
+from final_project_mlops.domain.services import ExplainerService, PredictionService
 
 
 @lru_cache
-def get_registry() -> MlflowGateway:         # gateway that implements the ModelRegistry port
+def get_registry() -> MlflowGateway:     # gateway that implements ModelRegistry and Explainer
     """One per process: loaded models and Model objects stay in memory between requests."""
     return MlflowGateway(os.getenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:8080"), MODELS)
 
@@ -38,10 +40,20 @@ def get_controller() -> Iterator[PredictionController]:
     """One DB session per request, closed when the response is sent."""
     session = get_session_factory()()
     try:
+        gateway = get_registry()     # one MlflowGateway serves both ports
         service = PredictionService(
-            registry=get_registry(),
+            registry=gateway,
             repository=SqlPredictionRepository(session),
+            explainer_service=ExplainerService(explainer=gateway),
         )
         yield PredictionController(service)
     finally:
         session.close()
+
+
+def warm_up() -> list[dict[str, Any]]:
+    """Called once at startup (main.py lifespan): load the configured models and
+    explainers so the first request is as fast as the rest."""
+    if os.getenv("WARM_UP_MODELS", "true").lower() in {"0", "false", "no"}:
+        return []
+    return get_registry().warm_up()

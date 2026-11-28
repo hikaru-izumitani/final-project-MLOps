@@ -5,17 +5,30 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from final_project_mlops.adapters.api.errors import install_error_handlers
 from final_project_mlops.adapters.api.routes import router
+from final_project_mlops.bootstrap import warm_up
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Runs once when the server starts: load models and explainers before the
+    first request (set WARM_UP_MODELS=false to skip, e.g. when MLflow is not up)."""
+    app.state.warm_up = warm_up()
+    yield
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
+        lifespan=lifespan,
         title="SBA Loan Default API",
         description="Probability that an SBA 7(a) loan is charged off, served from the MLflow Model Registry.",
         version="0.2.0",
@@ -28,8 +41,9 @@ def create_app() -> FastAPI:
         return {"Hello": "World"}
 
     @app.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok"}
+    def health(request: Request) -> dict[str, Any]:
+        """Liveness, plus which models were loaded at startup."""
+        return {"status": "ok", "warm_up": getattr(request.app.state, "warm_up", [])}
 
     return app
 

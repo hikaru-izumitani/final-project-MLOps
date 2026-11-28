@@ -52,6 +52,10 @@ class PredictionResponse(BaseModel):
     label_numeric: float | None = Field(description="Regression only.")
     actual_str: str | None
     actual_numeric: float | None
+    shap_values: dict[str, float] | None = Field(
+        description="Feature -> SHAP contribution to the prediction. For sba-default the "
+        "unit is log-odds of 'charged_off': positive raises the risk, negative lowers it.",
+    )
     features: dict[str, float | None]
     created: datetime | None
     updated: datetime | None
@@ -72,6 +76,8 @@ class PredictionResponse(BaseModel):
             label_numeric=p.label_numeric,
             actual_str=p.actual_str,
             actual_numeric=p.actual_numeric,
+            # flatten like the course's to_dict(): the first (positive-class) Shap
+            shap_values=p.shap_values[0].shap_values if p.shap_values else None,
             features=p.features,
             created=p.created,
             updated=p.updated,

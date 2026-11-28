@@ -15,3 +15,7 @@ class InvalidFeatures(Exception):
 
 class RegistryUnavailable(Exception):
     """The model registry could not be reached (HTTP 503)."""
+
+
+class ExplanationFailed(Exception):
+    """SHAP values could not be computed, e.g. no explainer is configured (HTTP 500)."""

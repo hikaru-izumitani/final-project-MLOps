@@ -8,7 +8,7 @@ import pytest
 import final_project_mlops.training.generate_regression_model as reg
 from final_project_mlops.adapters.mlflow_gateway import MlflowGateway
 from final_project_mlops.config import MODELS
-from final_project_mlops.domain.services import PredictionService
+from final_project_mlops.domain.services import ExplainerService, PredictionService
 
 COLUMNS = ["MedInc", "HouseAge", "AveRooms", "AveBedrms",
            "Population", "AveOccup", "Latitude", "Longitude"]
@@ -61,10 +61,11 @@ def test_main_registers_model_explainer_and_embedding(registered):
 
 
 def test_api_service_serves_the_regression_model(registered):
-    """The registered model goes through the real MLflow gateway and the domain:
-    the value lands in score and label_numeric, with no class label."""
+    """The registered model and explainer go through the real MLflow gateway and
+    the domain: the value lands in score and label_numeric, SHAP in shap_values."""
     uri, _ = registered
-    service = PredictionService(MlflowGateway(uri, MODELS), InMemoryRepository())
+    gateway = MlflowGateway(uri, MODELS)
+    service = PredictionService(gateway, InMemoryRepository(), ExplainerService(gateway))
     features = synthetic_housing(1, seed=2)[0].iloc[0].to_dict()
 
     p = service.create("california-housing", "1", features)
@@ -76,3 +77,7 @@ def test_api_service_serves_the_regression_model(registered):
     assert p.score == pytest.approx(expected)
     assert p.label_numeric == pytest.approx(expected)
     assert (p.label_str, p.threshold) == (None, None)
+
+    # SHAP from california-housing-explainer/1 (config.MODELS), one value per feature
+    assert p.shap_values[0].label is None
+    assert list(p.shap_values[0].shap_values) == COLUMNS

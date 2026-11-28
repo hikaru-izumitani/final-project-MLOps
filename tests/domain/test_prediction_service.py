@@ -3,9 +3,13 @@ from datetime import UTC
 
 import pytest
 
-from final_project_mlops.domain.errors import InvalidFeatures, PredictionNotFound
+from final_project_mlops.domain.errors import (
+    ExplanationFailed,
+    InvalidFeatures,
+    PredictionNotFound,
+)
 from final_project_mlops.domain.models import Model, Prediction
-from final_project_mlops.domain.services import PredictionService
+from final_project_mlops.domain.services import ExplainerService, PredictionService
 
 FEATURES = ["no_emp", "gross_approved", "sba_share"]
 SBA = Model("sba-default", "2", type="BINARY_CLASSIFICATION", threshold=0.5,
@@ -28,6 +32,19 @@ class FakeRegistry:
         return self._score
 
 
+class FakeExplainer:
+    def __init__(self, fail: bool = False, drop: str | None = None) -> None:
+        self.fail, self.drop = fail, drop
+
+    def explain(self, model, features):
+        if self.fail:
+            raise ExplanationFailed("SHAP computation failed: explainer is not configured")
+        values = {name: 0.1 * (i + 1) for i, name in enumerate(features)}
+        if self.drop:
+            values.pop(self.drop)
+        return values
+
+
 class FakeRepository:
     def __init__(self) -> None:
         self.rows: dict[str, Prediction] = {}
@@ -39,8 +56,9 @@ class FakeRepository:
         return self.rows.get(prediction_id)
 
 
-def make_service(score=0.7, model=SBA):
-    return PredictionService(FakeRegistry(score, model), FakeRepository())
+def make_service(score=0.7, model=SBA, explainer=None):
+    return PredictionService(FakeRegistry(score, model), FakeRepository(),
+                             ExplainerService(explainer or FakeExplainer()))
 
 
 # ---------- the business rule ----------
@@ -111,3 +129,36 @@ def test_feature_mismatch_is_rejected_and_not_saved(features, text):
 def test_get_unknown_id_raises():
     with pytest.raises(PredictionNotFound):
         make_service().get("nope")
+
+
+
+# ---------- SHAP ----------
+def test_create_attaches_shap_for_the_positive_class():
+    p = make_service().create("m", "1", dict.fromkeys(FEATURES, 1.0))
+    assert len(p.shap_values) == 1
+    assert p.shap_values[0].label == "charged_off"
+    assert list(p.shap_values[0].shap_values) == FEATURES
+
+
+def test_regression_shap_has_no_label():
+    housing = Model("housing", "1", type="REGRESSION")
+    p = make_service(score=2.3, model=housing).create("housing", "1", dict.fromkeys(FEATURES, 1.0))
+    assert p.shap_values[0].label is None
+
+
+def test_shap_failure_fails_the_request_and_saves_nothing():
+    service = make_service(explainer=FakeExplainer(fail=True))
+    with pytest.raises(ExplanationFailed, match="SHAP computation failed"):
+        service.create("m", "1", dict.fromkeys(FEATURES, 1.0))
+    assert service.repository.rows == {}
+
+
+def test_explainer_returning_wrong_features_is_rejected():
+    service = make_service(explainer=FakeExplainer(drop="sba_share"))
+    with pytest.raises(ExplanationFailed, match="expected"):
+        service.create("m", "1", dict.fromkeys(FEATURES, 1.0))
+
+
+def test_explaining_without_model_is_rejected():
+    with pytest.raises(ExplanationFailed):
+        ExplainerService(FakeExplainer()).create_explanation(Prediction())

@@ -5,7 +5,7 @@ Differences on purpose:
 - no to_sql / from_sql: conversion to and from the database lives in the repository
 - no _model / _explainer / _embedding: the loaded MLflow objects live in the gateway
 - timestamps are timezone-aware UTC (Arize and cross-machine comparisons need it)
-- shap_values and embedding_values come later, with the SHAP/UMAP stage
+- embedding_values comes later, with the UMAP stage
 """
 from __future__ import annotations
 
@@ -38,6 +38,20 @@ class Model:
 
 
 @dataclass
+class Shap:
+    """SHAP values for one class (or for the value, in regression).
+
+    label: the class whose score is explained, e.g. "charged_off"; None for regression.
+    shap_values: feature name -> contribution. For the SBA TreeExplainer the unit is
+    log-odds of default, so the values rank features but do not add up to a probability.
+    """
+
+    id: str = field(default_factory=get_id)
+    label: str | None = None
+    shap_values: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
 class Prediction:
     id: str = field(default_factory=get_id)
     model: Model | None = None
@@ -48,6 +62,7 @@ class Prediction:
     label_numeric: int | float | None = None # regression: predicted value
     actual_str: str | None = None            # filled later by /actual
     actual_numeric: int | float | None = None
+    shap_values: list[Shap] = field(default_factory=list)
     updated: datetime | None = field(default_factory=utc_now)
     created: datetime | None = field(default_factory=utc_now)
 
