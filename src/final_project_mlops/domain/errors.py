@@ -1,0 +1,17 @@
+"""Domain errors. The API adapter maps each one to an HTTP status in one place."""
+
+
+class ModelNotFound(Exception):
+    """No registered model with this name and version (HTTP 404)."""
+
+
+class PredictionNotFound(Exception):
+    """No stored prediction with this id (HTTP 404)."""
+
+
+class InvalidFeatures(Exception):
+    """Features do not match what the model was trained on (HTTP 422)."""
+
+
+class RegistryUnavailable(Exception):
+    """The model registry could not be reached (HTTP 503)."""

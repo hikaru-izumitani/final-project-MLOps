@@ -12,6 +12,9 @@ dependencies = [
     "numpy>=2.5.5",
     "pandas>=3.1.1",
     "scikit-learn>=1.9.1",
+    "shap>=0.54.1",
+    "sqlalchemy>=2.1.9",
+    "umap-learn[parametric-umap]>=0.6.0",
 ]
 
 [project.scripts]
@@ -26,4 +29,14 @@ dev = [
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.5",
+]
+
+[tool.pytest.ini_options]
+# Only collect this project's tests. Without this, pytest also walks into
+# data6580_hw-LLM_base/ (the old homework kept locally for reference).
+testpaths = ["tests"]
+# Warnings raised inside MLflow itself, not by this project's code.
+filterwarnings = [
+    "ignore:The ``noload`` loader strategy is deprecated",
+    "ignore:Operation with range is deprecated",
 ]

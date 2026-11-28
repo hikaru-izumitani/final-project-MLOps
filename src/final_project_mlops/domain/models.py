@@ -1,0 +1,69 @@
+"""Domain model. Standard library only: no FastAPI, SQLAlchemy, MLflow or pandas.
+
+Field names and order follow the course's data5580_hw/models/prediction.py.
+Differences on purpose:
+- no to_sql / from_sql: conversion to and from the database lives in the repository
+- no _model / _explainer / _embedding: the loaded MLflow objects live in the gateway
+- timestamps are timezone-aware UTC (Arize and cross-machine comparisons need it)
+- shap_values and embedding_values come later, with the SHAP/UMAP stage
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from uuid import uuid4
+
+REGRESSION = "REGRESSION"
+
+
+def get_id() -> str:
+    return uuid4().hex
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass
+class Model:
+    name: str
+    version: str
+    type: str | None = None                  # "BINARY_CLASSIFICATION" or "REGRESSION"
+    threshold: float | None = None           # classification only
+    updated: datetime | None = field(default_factory=utc_now)
+    created: datetime | None = field(default_factory=utc_now)
+    id: str = field(default_factory=get_id)
+    labels: list[str] | None = None          # [below threshold, at or above], e.g.
+                                             # ["paid_in_full", "charged_off"]
+
+
+@dataclass
+class Prediction:
+    id: str = field(default_factory=get_id)
+    model: Model | None = None
+    features: dict[str, float | None] = field(default_factory=dict)   # None = unknown value
+    score: float | None = None               # classification: P(positive class); regression: value
+    threshold: float | None = None           # threshold used for THIS prediction
+    label_str: str | None = None             # classification: class name
+    label_numeric: int | float | None = None # regression: predicted value
+    actual_str: str | None = None            # filled later by /actual
+    actual_numeric: int | float | None = None
+    updated: datetime | None = field(default_factory=utc_now)
+    created: datetime | None = field(default_factory=utc_now)
+
+    def apply_score(self, score: float) -> None:
+        """Business rule: turn the model's raw output into the stored result."""
+        if self.model is None:
+            raise ValueError("prediction has no model")
+        self.score = score
+        self.updated = utc_now()
+        if self.model.type == REGRESSION:
+            self.label_numeric = score
+            return
+        if not 0.0 <= score <= 1.0:
+            raise ValueError(f"classification score must be in [0, 1], got {score}")
+        if self.model.threshold is None or not self.model.labels or len(self.model.labels) != 2:
+            raise ValueError(f"model {self.model.name} needs a threshold and two labels")
+        below, at_or_above = self.model.labels
+        self.threshold = self.model.threshold
+        self.label_str = at_or_above if score >= self.model.threshold else below
