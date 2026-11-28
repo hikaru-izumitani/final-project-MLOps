@@ -28,3 +28,15 @@ ENV/
 *.swp
 *.swo
 .DS_Store
+
+# MLflow local tracking files
+mlruns/
+mlartifacts/
+*.db
+
+# Sample
+data6580_hw-LLM_base/
+outputs/
+
+# Data
+data/
