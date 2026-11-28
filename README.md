@@ -4,6 +4,9 @@ An inference API for SBA 7(a) small-business loans: it predicts the probability 
 a loan is charged off, explains each prediction with SHAP and an LLM, and monitors
 the model in production with Arize.
 
+https://github.com/user-attachments/assets/b061f9ca-3456-44af-a6f8-745bea0c41d1
+
+
 | Part | Tools |
 |---|---|
 | Training, model registry | scikit-learn, MLflow |
