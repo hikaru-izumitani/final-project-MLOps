@@ -27,3 +27,11 @@ class ExplanationFailed(Exception):
 
 class EmbeddingFailed(Exception):
     """UMAP coordinates could not be computed, e.g. no embedding model is configured (HTTP 500)."""
+
+
+class TaskQueueUnavailable(Exception):
+    """Background tasks could not be queued, e.g. Redis is down (HTTP 503)."""
+
+
+class TaskFailed(Exception):
+    """A background task failed for a reason that is not a domain error (HTTP 500)."""

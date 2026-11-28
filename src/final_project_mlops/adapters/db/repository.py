@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -100,6 +101,45 @@ class SqlPredictionRepository:
             updated=_as_utc(row.updated),
             created=_as_utc(row.created),
         )
+
+    def add_shap(self, prediction: Prediction) -> bool:
+        """Insert only the SHAP rows (never rewrites the prediction), so a concurrent
+        embedding task cannot be overwritten. Skips if SHAP is already stored."""
+        exists = self.session.scalar(
+            select(ShapSQL.id).where(ShapSQL.prediction_id == prediction.id).limit(1))
+        if exists is not None or not prediction.shap_values:
+            return False
+        self.session.add_all(
+            ShapSQL(id=shap.id, prediction_id=prediction.id, label=shap.label, shap_values=shap.shap_values)
+            for shap in prediction.shap_values
+        )
+        self.session.commit()
+        return True
+
+    def add_embedding(self, prediction: Prediction) -> bool:
+        """Insert only the embedding row. embeddings.prediction_id is unique, so if
+        two deliveries of the same task race, the second insert fails and is ignored."""
+        row = self._embedding_row(prediction)
+        if row is None:
+            return False
+        row.prediction_id = prediction.id
+        self.session.add(row)
+        try:
+            self.session.commit()
+        except IntegrityError:
+            self.session.rollback()
+            return False
+        return True
+
+    def update_actual(self, prediction: Prediction) -> None:
+        """Update the ground-truth columns only."""
+        row = self.session.get(PredictionSQL, prediction.id)
+        if row is None:
+            raise ValueError(f"prediction {prediction.id} is not stored")
+        row.actual_str = prediction.actual_str
+        row.actual_numeric = prediction.actual_numeric
+        row.updated = prediction.updated
+        self.session.commit()
 
     @staticmethod
     def _embedding_row(prediction: Prediction) -> EmbeddingSQL | None:

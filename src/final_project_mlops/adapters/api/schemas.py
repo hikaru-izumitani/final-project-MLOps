@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from final_project_mlops.domain.models import Prediction
+from final_project_mlops.domain.models import Prediction, PredictionJob, TaskStatus
 
 EXAMPLE_FEATURES: dict[str, Any] = {
     "no_emp": 4.0,
@@ -72,6 +72,21 @@ class PredictionResponse(BaseModel):
     features: dict[str, float | None]
     created: datetime | None
     updated: datetime | None
+    tasks: dict[str, str] | None = Field(
+        default=None,
+        description="Background task ids by role (explanation, embedding, monitoring); "
+        "poll GET /tasks/{task_id}. Only in the response to a new prediction.",
+    )
+    complete: bool | None = Field(
+        default=None,
+        description="True when SHAP values and the embedding are included. False with "
+        "block=false (or when waiting timed out): read GET /predictions/{id} later.",
+    )
+
+    @classmethod
+    def from_job(cls, job: PredictionJob) -> PredictionResponse:
+        return cls.from_domain(job.prediction).model_copy(
+            update={"tasks": job.tasks, "complete": job.complete})
 
     @classmethod
     def from_domain(cls, p: Prediction) -> PredictionResponse:       # dataclass -> Pydantic
@@ -108,6 +123,17 @@ def _embeddings(p: Prediction) -> dict[str, str | float] | None:
     axes = dict(zip(AXES, p.embedding_values.embeddings, strict=False))
     return {"kind": "inputs", **axes}
 
+
+
+class TaskStatusResponse(BaseModel):
+    task_id: str
+    state: str = Field(description="PENDING (queued, or unknown id), STARTED, RETRY, SUCCESS or FAILURE")
+    result: str | None = None
+    error: str | None = None
+
+    @classmethod
+    def from_domain(cls, status: TaskStatus) -> TaskStatusResponse:
+        return cls(task_id=status.task_id, state=status.state, result=status.result, error=status.error)
 
 
 class ErrorResponse(BaseModel):

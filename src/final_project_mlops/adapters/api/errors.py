@@ -16,6 +16,8 @@ from final_project_mlops.domain.errors import (
     ModelNotFound,
     PredictionNotFound,
     RegistryUnavailable,
+    TaskFailed,
+    TaskQueueUnavailable,
 )
 
 logger = logging.getLogger(__name__)
@@ -28,6 +30,8 @@ STATUS_BY_ERROR: dict[type[Exception], int] = {
     RegistryUnavailable: 503,
     ExplanationFailed: 500,
     EmbeddingFailed: 500,
+    TaskFailed: 500,
+    TaskQueueUnavailable: 503,
 }
 
 

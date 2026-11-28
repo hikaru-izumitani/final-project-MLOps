@@ -10,6 +10,8 @@ folder (real environment variables win; see .env.example):
     ARIZE_SPACE_ID        }
     ARIZE_ENVIRONMENT     development (default) | staging | production
     ARIZE_QUEUE_PATH      default arize_queue.jsonl: records Arize did not accept
+    BLOCK_TIMEOUT_SECONDS default 30: how long ?block=true waits for SHAP and UMAP
+    CELERY_BROKER_URL, CELERY_RESULT_BACKEND, TASKS_EAGER: see celery_app.py
 Per-model settings (type, threshold, labels, explainer, UMAP, Arize deployment)
 come from config.MODELS.
 """
@@ -18,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import lru_cache
 from typing import Any
 
@@ -26,15 +29,17 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from final_project_mlops.adapters.api.controller import PredictionController
 from final_project_mlops.adapters.arize_gateway import ArizeGateway, NoMonitoring
+from final_project_mlops.adapters.celery_gateway import CeleryTaskQueue
 from final_project_mlops.adapters.db.repository import (
     SqlPredictionRepository,
     make_session_factory,
 )
 from final_project_mlops.adapters.mlflow_gateway import MlflowGateway
 from final_project_mlops.config import MODELS
-from final_project_mlops.domain.ports import PredictionMonitor
+from final_project_mlops.domain.ports import PredictionMonitor, TaskQueue
 from final_project_mlops.domain.services import (
     EmbeddingService,
+    EnrichmentService,
     ExplainerService,
     PredictionService,
 )
@@ -85,26 +90,49 @@ def monitoring_status() -> dict[str, Any]:
     return {"arize": "off"}
 
 
+@lru_cache
+def get_task_queue() -> TaskQueue:
+    return CeleryTaskQueue()
+
+
 def get_controller() -> Iterator[PredictionController]:
-    """One DB session per request, closed when the response is sent."""
+    """API side. One DB session per request, closed when the response is sent."""
     session = get_session_factory()()
     try:
-        gateway = get_registry()     # one MlflowGateway serves all three ports
         service = PredictionService(
-            registry=gateway,
+            registry=get_registry(),
             repository=SqlPredictionRepository(session),
-            explainer_service=ExplainerService(explainer=gateway),
-            embedding_service=EmbeddingService(embedder=gateway),
+            tasks=get_task_queue(),
             monitor=get_monitor(),
+            wait_timeout=float(os.getenv("BLOCK_TIMEOUT_SECONDS", "30")),
         )
         yield PredictionController(service)
     finally:
         session.close()
 
 
+@contextmanager
+def enrichment_service() -> Iterator[EnrichmentService]:
+    """Worker side (adapters/tasks.py). One DB session per task, closed afterwards.
+    The gateways are the same cached objects as in the API, created once per process."""
+    session = get_session_factory()()
+    try:
+        gateway = get_registry()     # one MlflowGateway serves ModelRegistry, Explainer, Embedder
+        yield EnrichmentService(
+            registry=gateway,
+            repository=SqlPredictionRepository(session),
+            explainer_service=ExplainerService(explainer=gateway),
+            embedding_service=EmbeddingService(embedder=gateway),
+            monitor=get_monitor(),
+        )
+    finally:
+        session.close()
+
+
 def warm_up() -> list[dict[str, Any]]:
-    """Called once at startup (main.py lifespan): load the configured models,
-    explainers and UMAP models so the first request is as fast as the rest."""
+    """Called once at startup by the API (main.py lifespan) and by each worker
+    process (celery_app.py): load the configured models, explainers and UMAP models
+    so the first request or task is as fast as the rest."""
     if os.getenv("WARM_UP_MODELS", "true").lower() in OFF:
         return []
     return get_registry().warm_up()

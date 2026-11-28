@@ -114,3 +114,30 @@ class Prediction:
             self.actual_str = str(actual)
             self.actual_numeric = labels.index(str(actual))
         self.updated = utc_now()
+
+
+# Background work (Celery) -------------------------------------------------------
+@dataclass
+class TaskStatus:
+    """State of one background task (the course's TaskStatus entity).
+
+    state: PENDING (queued, or unknown id), STARTED, RETRY, SUCCESS or FAILURE.
+    """
+
+    task_id: str
+    state: str
+    result: str | None = None
+    error: str | None = None
+
+
+@dataclass
+class PredictionJob:
+    """A stored prediction plus the background tasks that enrich it.
+
+    complete: True once SHAP and the embedding are stored (always True when the
+    caller waited and the tasks finished in time).
+    """
+
+    prediction: Prediction
+    tasks: dict[str, str] = field(default_factory=dict)   # "explanation" / "embedding" / "monitoring" -> task id
+    complete: bool = False

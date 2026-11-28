@@ -1,16 +1,25 @@
 """generate_regression_model.main() end to end against a throwaway MLflow store,
 with synthetic data in place of the California housing download."""
+from contextlib import contextmanager
+
 import mlflow
 import numpy as np
 import pandas as pd
 import pytest
 
 import final_project_mlops.training.generate_regression_model as reg
+from final_project_mlops import bootstrap
 from final_project_mlops.adapters.arize_gateway import NoMonitoring
+from final_project_mlops.adapters.celery_gateway import CeleryTaskQueue
+from final_project_mlops.adapters.db.repository import (
+    SqlPredictionRepository,
+    make_session_factory,
+)
 from final_project_mlops.adapters.mlflow_gateway import MlflowGateway
 from final_project_mlops.config import MODELS
 from final_project_mlops.domain.services import (
     EmbeddingService,
+    EnrichmentService,
     ExplainerService,
     PredictionService,
 )
@@ -24,17 +33,6 @@ def synthetic_housing(n: int = 400, seed: int = 0) -> tuple[pd.DataFrame, pd.Ser
     X = pd.DataFrame(rng.normal(size=(n, len(COLUMNS))), columns=COLUMNS)
     y = pd.Series(2.0 + 0.8 * X["MedInc"] - 0.1 * X["HouseAge"] + rng.normal(0, 0.1, n))
     return X, y
-
-
-class InMemoryRepository:
-    def __init__(self):
-        self.rows = {}
-
-    def save(self, p):
-        self.rows[p.id] = p
-
-    def get(self, i):
-        return self.rows.get(i)
 
 
 @pytest.fixture
@@ -65,17 +63,28 @@ def test_main_registers_model_explainer_and_embedding(registered):
     assert '"california-housing": {"model_type": "REGRESSION"}' in out
 
 
-def test_api_service_serves_the_regression_model(registered):
-    """The registered model and explainer go through the real MLflow gateway and
-    the domain: the value lands in score and label_numeric, SHAP in shap_values,
-    UMAP coordinates in embedding_values."""
+def test_api_service_serves_the_regression_model(registered, monkeypatch):
+    """The registered model, explainer and UMAP model go through the real MLflow
+    gateway, the domain, the Celery tasks (run eagerly) and SQLite: the value lands
+    in score and label_numeric, SHAP in shap_values, UMAP in embedding_values."""
     uri, _ = registered
     gateway = MlflowGateway(uri, MODELS)
-    service = PredictionService(gateway, InMemoryRepository(), ExplainerService(gateway),
-                                EmbeddingService(gateway), NoMonitoring())
+    factory = make_session_factory("sqlite://")
+
+    @contextmanager
+    def worker_service():
+        with factory() as session:
+            yield EnrichmentService(gateway, SqlPredictionRepository(session), ExplainerService(gateway),
+                                    EmbeddingService(gateway), NoMonitoring())
+
+    monkeypatch.setattr(bootstrap, "enrichment_service", worker_service)
+    service = PredictionService(gateway, SqlPredictionRepository(factory()), CeleryTaskQueue(),
+                                NoMonitoring())
     features = synthetic_housing(1, seed=2)[0].iloc[0].to_dict()
 
-    p = service.create("california-housing", "1", features)
+    job = service.create("california-housing", "1", features, block=True)
+    assert job.complete is True
+    p = job.prediction
 
     mlflow.set_tracking_uri(uri)
     expected = float(mlflow.pyfunc.load_model("models:/california-housing/1").predict(

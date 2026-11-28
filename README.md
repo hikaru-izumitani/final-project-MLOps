@@ -57,6 +57,49 @@ uv run pytest tests/training/test_generate_sba_model.py -v
 
 They use synthetic rows with the same columns as `SBAnational.csv`, so neither the real data nor an MLflow server is needed (CI runs them too).
 
+## Running the API with background tasks (Celery + Redis)
+
+Scoring stays in the HTTP request (milliseconds). SHAP, the UMAP embedding and the
+Arize upload are CPU-heavy or slow, so a Celery worker runs them in the background,
+with Redis as the broker (task queue) and the result backend (task states).
+
+```
+POST /predict --> score --> save --> chord( [SHAP, UMAP] ) --> monitor (Arize)
+                                          ^ Redis queue, run by the Celery worker
+```
+
+Start each process in its own terminal, from the project folder:
+
+```bash
+brew install redis && brew services start redis     # once; `redis-cli ping` -> PONG
+uv run mlflow server --port 8080 --backend-store-uri sqlite:///mlruns.db
+uv run celery -A final_project_mlops.celery_app worker --pool=threads --concurrency=4 -l info
+uv run fastapi dev src/final_project_mlops/main.py
+```
+
+The worker is ready when it logs `ready.` and `worker warm-up ... ok`.
+Use `--pool=threads` (or `solo`) on macOS. The default `prefork` pool, which forks
+child processes, is the one that enforces task time limits; on Linux it works
+because the models are loaded in each child after forking (forking a process that
+already loaded UMAP/OpenMP aborts).
+
+| Call | Response |
+|---|---|
+| `POST /v1/{model}/version/{v}/predict` (default `block=true`) | `201`, waits for SHAP and the embedding; full record plus `tasks` |
+| `POST ...?block=false` | `202` at once with the label and `tasks` (task ids); SHAP/embedding are `null` |
+| `GET /tasks/{task_id}` | `PENDING` / `STARTED` / `RETRY` / `SUCCESS` / `FAILURE` (always `200`) |
+| `GET /predictions/{id}` | the stored record, with SHAP and embedding once the tasks finished |
+
+Task ids are `<prediction_id>-explanation`, `-embedding` and `-monitoring`.
+Transient errors (MLflow or the database unreachable) are retried 3 times with
+exponential backoff; domain errors (e.g. no explainer configured) fail at once.
+Retries are safe because each task skips work that is already stored.
+
+Settings (`.env`): `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` (default
+`redis://localhost:6379/0`), `BLOCK_TIMEOUT_SECONDS` (default 30), and
+`TASKS_EAGER=true` to run the tasks inside the API without Redis or a worker
+(the test suite and CI run this way).
+
 ## uv
 https://docs.astral.sh/uv/#installation
 

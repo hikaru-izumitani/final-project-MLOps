@@ -95,3 +95,82 @@ def test_deleting_a_prediction_deletes_its_embedding():
         session.delete(session.get(PredictionSQL, p.id))
         session.commit()
         assert session.scalar(select(func.count()).select_from(EmbeddingSQL)) == 0   # cascade
+
+
+# ---------- targeted writes for background tasks ----------
+def _stored(factory, **kwargs):
+    p = Prediction(model=SBA, features={"no_emp": 1.0}, **kwargs)
+    p.apply_score(0.2)
+    SqlPredictionRepository(factory()).save(p)
+    return p
+
+
+def test_add_shap_and_embedding_to_a_stored_prediction():
+    factory = make_session_factory("sqlite://")
+    p = _stored(factory)
+    p.shap_values = [Shap(label="charged_off", shap_values={"no_emp": 0.3})]
+    p.embedding_values = Embedding(embeddings=[1.0, 2.0, 3.0])
+    assert SqlPredictionRepository(factory()).add_shap(p) is True
+    assert SqlPredictionRepository(factory()).add_embedding(p) is True
+
+    loaded = SqlPredictionRepository(factory()).get(p.id)
+    assert loaded.shap_values == p.shap_values
+    assert loaded.embedding_values == p.embedding_values
+
+
+def test_tasks_on_the_same_prediction_do_not_overwrite_each_other():
+    """The SHAP task and the embedding task each hold their own, partly empty copy
+    of the prediction. Neither write may erase what the other stored."""
+    factory = make_session_factory("sqlite://")
+    p = _stored(factory)
+    shap_copy = SqlPredictionRepository(factory()).get(p.id)
+    embed_copy = SqlPredictionRepository(factory()).get(p.id)
+
+    shap_copy.shap_values = [Shap(label="charged_off", shap_values={"no_emp": 0.3})]
+    SqlPredictionRepository(factory()).add_shap(shap_copy)
+    embed_copy.embedding_values = Embedding(embeddings=[1.0, 2.0])   # embed_copy has no SHAP
+    SqlPredictionRepository(factory()).add_embedding(embed_copy)
+
+    loaded = SqlPredictionRepository(factory()).get(p.id)
+    assert loaded.shap_values and loaded.embedding_values is not None
+
+
+def test_second_delivery_of_a_task_is_ignored():
+    factory = make_session_factory("sqlite://")
+    p = _stored(factory)
+    p.shap_values = [Shap(label="charged_off", shap_values={"no_emp": 0.3})]
+    p.embedding_values = Embedding(embeddings=[1.0, 2.0])
+    repo = SqlPredictionRepository(factory())
+    assert repo.add_shap(p) and repo.add_embedding(p)
+    again = Prediction(id=p.id, model=SBA, shap_values=[Shap(shap_values={"no_emp": 9.9})],
+                       embedding_values=Embedding(embeddings=[9.0, 9.0]))
+    assert repo.add_shap(again) is False                       # already stored: skipped
+    assert repo.add_embedding(again) is False                  # unique prediction_id: ignored
+    loaded = SqlPredictionRepository(factory()).get(p.id)
+    assert loaded.shap_values[0].shap_values == {"no_emp": 0.3}
+    assert loaded.embedding_values.embeddings == [1.0, 2.0]
+
+
+def test_nothing_to_add_returns_false():
+    factory = make_session_factory("sqlite://")
+    p = _stored(factory)
+    repo = SqlPredictionRepository(factory())
+    assert repo.add_shap(p) is False and repo.add_embedding(p) is False
+
+
+def test_update_actual_keeps_shap_and_embedding():
+    factory = make_session_factory("sqlite://")
+    p = _stored(factory, shap_values=[Shap(shap_values={"no_emp": 0.3})],
+                embedding_values=Embedding(embeddings=[1.0, 2.0]))
+    copy = Prediction(id=p.id, model=SBA)                      # no SHAP, no embedding loaded
+    copy.apply_actual("charged_off")
+    SqlPredictionRepository(factory()).update_actual(copy)
+
+    loaded = SqlPredictionRepository(factory()).get(p.id)
+    assert (loaded.actual_str, loaded.actual_numeric) == ("charged_off", 1)
+    assert loaded.shap_values and loaded.embedding_values is not None
+
+
+def test_update_actual_of_unknown_prediction():
+    with pytest.raises(ValueError):
+        SqlPredictionRepository(make_session_factory("sqlite://")()).update_actual(Prediction(id="nope"))

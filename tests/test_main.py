@@ -1,11 +1,16 @@
-"""API tests: real FastAPI app, real controller and service, fake model registry,
-in-memory SQLite. Neither an MLflow server nor a database file is needed."""
+"""API tests: real FastAPI app, controller, services, Celery task queue and tasks
+(run eagerly, tests/conftest.py), in-memory SQLite. Only the model registry, the
+explainer and the embedder are fakes. No MLflow server, Redis or worker is needed."""
+from contextlib import contextmanager
+
 import pytest
 from fastapi.testclient import TestClient
 
+from final_project_mlops import bootstrap
 from final_project_mlops.adapters.api.controller import PredictionController
 from final_project_mlops.adapters.api.schemas import EXAMPLE_FEATURES
 from final_project_mlops.adapters.arize_gateway import ArizeGateway, NoMonitoring
+from final_project_mlops.adapters.celery_gateway import CeleryTaskQueue
 from final_project_mlops.adapters.db.repository import (
     SqlPredictionRepository,
     make_session_factory,
@@ -20,6 +25,7 @@ from final_project_mlops.domain.errors import (
 from final_project_mlops.domain.models import Model
 from final_project_mlops.domain.services import (
     EmbeddingService,
+    EnrichmentService,
     ExplainerService,
     PredictionService,
 )
@@ -76,22 +82,35 @@ class FakeEmbedder:
 
 
 @pytest.fixture
-def client_with():
-    """client_with(registry) -> TestClient whose controller uses that registry."""
+def client_with(monkeypatch):
+    """client_with(registry, ...) -> TestClient. The API side (controller) and the
+    worker side (bootstrap.enrichment_service, used by the Celery tasks) share the
+    same fakes and the same in-memory database."""
     factory = make_session_factory("sqlite://")
 
     def build(registry, explainer=None, embedder=None, monitor=None):
+        monitor = monitor or NoMonitoring()
+
+        @contextmanager
+        def worker_service():
+            session = factory()
+            try:
+                yield EnrichmentService(registry, SqlPredictionRepository(session),
+                                        ExplainerService(explainer or FakeExplainer()),
+                                        EmbeddingService(embedder or FakeEmbedder()), monitor)
+            finally:
+                session.close()
+
         def controller():
             session = factory()
             try:
                 service = PredictionService(registry, SqlPredictionRepository(session),
-                                            ExplainerService(explainer or FakeExplainer()),
-                                            EmbeddingService(embedder or FakeEmbedder()),
-                                            monitor or NoMonitoring())
+                                            CeleryTaskQueue(), monitor)
                 yield PredictionController(service)
             finally:
                 session.close()
 
+        monkeypatch.setattr(bootstrap, "enrichment_service", worker_service)
         app.dependency_overrides[get_controller] = controller
         return TestClient(app)
 
@@ -121,7 +140,8 @@ def test_predict_then_get(client_with):
 
     fetched = client.get(f"/predictions/{body['id']}")
     assert fetched.status_code == 200
-    assert fetched.json() == body
+    # same record; tasks and complete belong to the creation response only
+    assert fetched.json() == {**body, "tasks": None, "complete": None}
 
 
 def test_unknown_prediction_is_404(client_with):
@@ -182,12 +202,17 @@ def test_regression_model_returns_value_as_label(client_with):
 
 def test_every_prediction_is_logged(client_with, caplog):
     caplog.set_level("INFO", logger="final_project_mlops.domain.services.prediction_service")
+    caplog.set_level("INFO", logger="final_project_mlops.domain.services.enrichment_service")
     body = client_with(FakeRegistry(score=0.62)).post(URL, json={"features": EXAMPLE_FEATURES}).json()
     line = next(r.getMessage() for r in caplog.records if r.name == "final_project_mlops.domain.services.prediction_service")
     for text in [body["id"], "model=sba-default", "version=2", "score=0.62", "label=charged_off", "'no_emp': 4.0"]:
         assert text in line
-    assert "shap={" in line
-    assert "embedding=[1.5, -0.25, 3.0]" in line
+    assert f"'explanation': '{body['id']}-explanation'" in line          # queued task ids
+    # SHAP and UMAP are computed and logged by the worker (EnrichmentService)
+    worker = [r.getMessage() for r in caplog.records
+              if r.name == "final_project_mlops.domain.services.enrichment_service"]
+    assert any(m.startswith(f"shap id={body['id']} label=charged_off values={{") for m in worker)
+    assert f"embedding id={body['id']} values=[1.5, -0.25, 3.0]" in worker
 
 
 def test_validation_failures_are_logged_and_keep_fastapi_response(client_with, caplog):
@@ -217,17 +242,20 @@ def test_shap_values_are_stored_with_the_prediction(client_with):
     assert client.get(f"/predictions/{created['id']}").json()["shap_values"] == created["shap_values"]
 
 
-def test_shap_failure_returns_descriptive_error_and_saves_nothing(client_with):
+def test_shap_failure_returns_descriptive_error_and_stores_no_shap(client_with):
+    """Since the Celery stage the prediction is stored before SHAP runs; a SHAP
+    failure is reported and leaves the prediction without SHAP values."""
     from sqlalchemy import func, select
 
-    from final_project_mlops.adapters.db.orm import PredictionSQL
+    from final_project_mlops.adapters.db.orm import PredictionSQL, ShapSQL
 
     client = client_with(FakeRegistry(), explainer=FakeExplainer(fail=True))
     response = client.post(URL, json={"features": EXAMPLE_FEATURES})
     assert response.status_code == 500
     assert response.json()["error"].startswith("SHAP computation failed: explainer is not configured")
     with client_with.factory() as session:
-        assert session.scalar(select(func.count()).select_from(PredictionSQL)) == 0
+        assert session.scalar(select(func.count()).select_from(PredictionSQL)) == 1
+        assert session.scalar(select(func.count()).select_from(ShapSQL)) == 0
 
 
 # ---------- UMAP embedding (HW7) ----------
@@ -248,7 +276,7 @@ def test_embedding_is_stored_with_the_prediction(client_with):
     assert client.get(f"/predictions/{created['id']}").json()["embeddings"] == created["embeddings"]
 
 
-def test_embedding_failure_returns_descriptive_error_and_saves_nothing(client_with):
+def test_embedding_failure_returns_descriptive_error_and_stores_no_embedding(client_with):
     from sqlalchemy import func, select
 
     from final_project_mlops.adapters.db.orm import EmbeddingSQL, PredictionSQL
@@ -258,7 +286,7 @@ def test_embedding_failure_returns_descriptive_error_and_saves_nothing(client_wi
     assert response.status_code == 500
     assert response.json()["error"].startswith("UMAP computation failed: embedding model is not configured")
     with client_with.factory() as session:
-        assert session.scalar(select(func.count()).select_from(PredictionSQL)) == 0
+        assert session.scalar(select(func.count()).select_from(PredictionSQL)) == 1
         assert session.scalar(select(func.count()).select_from(EmbeddingSQL)) == 0
 
 
@@ -362,3 +390,49 @@ def test_arize_outage_does_not_fail_the_api_and_keeps_the_data(client_with, tmp_
     assert created.status_code == 201                                     # prediction still served
     assert client.get(f"/predictions/{created.json()['id']}").status_code == 200
     assert gateway.queued() == 1                                          # and kept for resending
+
+
+
+# ---------- Celery: block / non-block and task status ----------
+def test_block_true_returns_201_with_shap_embedding_and_task_ids(client_with):
+    body = client_with(FakeRegistry()).post(URL, json={"features": EXAMPLE_FEATURES}).json()
+    assert body["complete"] is True
+    assert body["shap_values"] and body["embeddings"]
+    assert body["tasks"] == {role: f"{body['id']}-{role}" for role in ("explanation", "embedding", "monitoring")}
+
+
+def test_block_false_returns_202_with_the_label_and_task_ids(client_with):
+    client = client_with(FakeRegistry(score=0.62))
+    response = client.post(URL + "?block=false", json={"features": EXAMPLE_FEATURES})
+    assert response.status_code == 202
+    body = response.json()
+    assert (body["label"], body["complete"]) == ("charged_off", False)
+    assert body["shap_values"] is None and body["embeddings"] is None   # not waited for
+
+    # the tasks (run eagerly here) have stored the rest; the client reads it later
+    for task_id in body["tasks"].values():
+        status = client.get(f"/tasks/{task_id}").json()
+        assert (status["task_id"], status["state"]) == (task_id, "SUCCESS")
+    later = client.get(f"/predictions/{body['id']}").json()
+    assert later["shap_values"] and later["embeddings"]
+    assert later["tasks"] is None and later["complete"] is None          # only on creation
+
+
+def test_unknown_task_is_pending(client_with):
+    response = client_with(FakeRegistry()).get("/tasks/nope")
+    assert response.status_code == 200
+    assert response.json() == {"task_id": "nope", "state": "PENDING", "result": None, "error": None}
+
+
+def test_queue_down_is_503(client_with, monkeypatch):
+    from kombu.exceptions import OperationalError
+
+    from final_project_mlops.adapters import celery_gateway
+
+    def down(header):
+        raise OperationalError("Connection refused")
+
+    monkeypatch.setattr(celery_gateway, "chord", down)
+    response = client_with(FakeRegistry()).post(URL, json={"features": EXAMPLE_FEATURES})
+    assert response.status_code == 503
+    assert "could not be queued" in response.json()["error"]

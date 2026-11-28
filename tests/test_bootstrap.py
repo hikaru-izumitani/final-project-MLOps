@@ -3,6 +3,7 @@ import pytest
 
 from final_project_mlops import bootstrap
 from final_project_mlops.adapters.arize_gateway import ArizeGateway, NoMonitoring
+from final_project_mlops.adapters.celery_gateway import CeleryTaskQueue
 from final_project_mlops.adapters.mlflow_gateway import MlflowGateway
 
 
@@ -17,6 +18,8 @@ def test_get_controller_wires_real_adapters(monkeypatch):
         assert isinstance(controller.service.registry, MlflowGateway)
         assert controller.service.registry.tracking_uri == "http://example.invalid:8080"
         assert "sba-default" in controller.service.registry.models_config
+        assert isinstance(controller.service.tasks, CeleryTaskQueue)
+        assert controller.service.wait_timeout == 30.0
         generator.close()                               # runs the finally: session closed
     finally:
         bootstrap.get_session_factory.cache_clear()
@@ -94,3 +97,31 @@ def test_resend_command(monkeypatch, capsys):
     monkeypatch.setattr(resend_arize, "get_monitor", Gateway)
     assert resend_arize.main() == 0
     assert "sent 3, still queued 0" in capsys.readouterr().out
+
+
+
+def test_worker_service_wires_real_adapters(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "sqlite://")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://example.invalid:8080")
+    bootstrap.get_session_factory.cache_clear()
+    bootstrap.get_registry.cache_clear()
+    try:
+        with bootstrap.enrichment_service() as service:
+            assert isinstance(service.registry, MlflowGateway)
+            assert service.explainer_service.explainer is service.registry   # one gateway, three ports
+            assert service.embedding_service.embedder is service.registry
+    finally:
+        bootstrap.get_session_factory.cache_clear()
+        bootstrap.get_registry.cache_clear()
+
+
+def test_block_timeout_is_configurable(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "sqlite://")
+    monkeypatch.setenv("BLOCK_TIMEOUT_SECONDS", "5")
+    bootstrap.get_session_factory.cache_clear()
+    try:
+        generator = bootstrap.get_controller()
+        assert next(generator).service.wait_timeout == 5.0
+        generator.close()
+    finally:
+        bootstrap.get_session_factory.cache_clear()
