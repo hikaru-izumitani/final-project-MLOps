@@ -30,3 +30,8 @@ dev = [
     "pytest-cov>=7.1.0",
     "ruff>=0.17.5",
 ]
+
+[tool.pytest.ini_options]
+# Only collect this project's tests. Without this, pytest also walks into
+# data6580_hw-LLM_base/ (the old homework kept locally for reference).
+testpaths = ["tests"]
