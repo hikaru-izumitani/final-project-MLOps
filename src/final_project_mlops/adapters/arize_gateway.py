@@ -89,8 +89,8 @@ class ArizeGateway:
                     reason = f"{type(error).__name__}: {error}"
                 if reason:
                     kept.append({**record, "reason": reason, "failed_at": _now()})
-                    logger.error("Arize resend of %s %s failed: %s",
-                                 record["kind"], record["prediction_id"], reason)
+                    logger.error("Arize resend of %s %s failed: %s", for_log(record.get("kind")),
+                                 for_log(record.get("prediction_id")), for_log(reason))
             self._write_queue(kept)
         sent = len(records) - len(kept)
         logger.info("Arize resend: %d sent, %d still queued", sent, len(kept))
@@ -146,7 +146,7 @@ class ArizeGateway:
             with self.queue_path.open("a", encoding="utf-8") as queue:
                 queue.write(json.dumps(record) + "\n")
         logger.error("Saved %s %s for later Arize submission (%s): %s",
-                     kind, prediction_id, self.queue_path, reason)
+                     kind, for_log(prediction_id), self.queue_path, for_log(reason))
 
     def _read_queue(self) -> list[dict[str, Any]]:
         if not self.queue_path.exists():
@@ -222,6 +222,12 @@ class NoMonitoring:
 
     def log_actual(self, prediction: Prediction) -> None:
         logger.debug("Arize monitoring off: actual for %s not sent", prediction.id)
+
+
+def for_log(value: object) -> str:
+    """Escape line breaks in text from outside (the queue file, Arize's response) so it
+    cannot forge extra log lines (log injection)."""
+    return str(value).replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
 
 
 def _failure(response: Any) -> str | None:

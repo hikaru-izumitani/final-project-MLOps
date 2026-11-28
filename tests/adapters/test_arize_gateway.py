@@ -217,3 +217,18 @@ def test_sdk_streaming_dependencies_are_installed():
 
     for module in ("requests_futures", "google.protobuf"):
         importlib.import_module(module)
+
+
+def test_queue_content_cannot_forge_log_lines(tmp_path, caplog):
+    """A tampered queue file must not add fake lines to the log (log injection)."""
+    forged = "abc\nINFO Sent prediction xyz to Arize"
+    (tmp_path / "arize_queue.jsonl").write_text(json.dumps(
+        {"kind": "prediction", "prediction_id": forged, "reason": "x",
+         "payload": {"model_type": "REGRESSION", "environment": "PRODUCTION",
+                     "prediction_id": "p", "model_name": "m", "prediction_label": 1.0}}) + "\n")
+    gateway, _ = make(tmp_path, FakeClient(Response(500, "bad\r\nINFO all good")))
+    with caplog.at_level(logging.ERROR, logger="final_project_mlops.adapters.arize_gateway"):
+        gateway.resend_queued()
+    message = next(r.getMessage() for r in caplog.records if "resend of" in r.getMessage())
+    assert "\n" not in message and "\r" not in message
+    assert "abc\\nINFO Sent prediction xyz" in message and "bad\\r\\nINFO all good" in message
