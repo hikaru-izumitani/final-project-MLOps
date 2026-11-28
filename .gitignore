@@ -40,3 +40,6 @@ outputs/
 
 # Data
 data/
+# Secrets and the Arize fallback queue
+.env
+arize_queue.jsonl

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, status
 
 from final_project_mlops.adapters.api.controller import PredictionController
 from final_project_mlops.adapters.api.schemas import (
+    ActualRequest,
     ErrorResponse,
     PredictionRequest,
     PredictionResponse,
@@ -36,3 +37,13 @@ def create_prediction(
 )
 def get_prediction(prediction_id: str, controller: Controller) -> PredictionResponse:
     return controller.get(prediction_id)
+
+
+@router.post(
+    "/predictions/{prediction_id}/actual",
+    response_model=PredictionResponse,
+    responses={404: {"model": ErrorResponse}, 422: {"model": ErrorResponse}},
+)
+def record_actual(prediction_id: str, body: ActualRequest, controller: Controller) -> PredictionResponse:
+    """Ground truth for a stored prediction; stored and sent to Arize."""
+    return controller.record_actual(prediction_id, body)

@@ -6,6 +6,7 @@ import pytest
 from final_project_mlops.domain.errors import (
     EmbeddingFailed,
     ExplanationFailed,
+    InvalidActual,
     InvalidFeatures,
     PredictionNotFound,
 )
@@ -60,6 +61,18 @@ class FakeEmbedder:
         return self.values
 
 
+class FakeMonitor:
+    def __init__(self) -> None:
+        self.predictions: list[Prediction] = []
+        self.actuals: list[Prediction] = []
+
+    def log_prediction(self, prediction):
+        self.predictions.append(prediction)
+
+    def log_actual(self, prediction):
+        self.actuals.append(prediction)
+
+
 class FakeRepository:
     def __init__(self) -> None:
         self.rows: dict[str, Prediction] = {}
@@ -74,7 +87,8 @@ class FakeRepository:
 def make_service(score=0.7, model=SBA, explainer=None, embedder=None):
     return PredictionService(FakeRegistry(score, model), FakeRepository(),
                              ExplainerService(explainer or FakeExplainer()),
-                             EmbeddingService(embedder or FakeEmbedder()))
+                             EmbeddingService(embedder or FakeEmbedder()),
+                             FakeMonitor())
 
 
 # ---------- the business rule ----------
@@ -215,3 +229,62 @@ def test_bad_embedding_is_rejected(values, text):
 def test_embedding_without_model_is_rejected():
     with pytest.raises(EmbeddingFailed):
         EmbeddingService(FakeEmbedder()).create_embedding(Prediction())
+
+
+
+# ---------- monitoring (HW8) ----------
+HOUSING = Model("housing", "1", type="REGRESSION")
+
+
+def test_saved_prediction_is_sent_to_the_monitor():
+    service = make_service()
+    p = service.create("m", "1", dict.fromkeys(FEATURES, 1.0))
+    assert service.monitor.predictions == [p]
+    assert service.repository.get(p.id) is p            # saved before it was monitored
+
+
+def test_failed_prediction_is_not_monitored():
+    service = make_service(explainer=FakeExplainer(fail=True))
+    with pytest.raises(ExplanationFailed):
+        service.create("m", "1", dict.fromkeys(FEATURES, 1.0))
+    assert service.monitor.predictions == []
+
+
+def test_record_actual_classification():
+    service = make_service(score=0.7)
+    p = service.create("m", "1", dict.fromkeys(FEATURES, 1.0))
+    updated = service.record_actual(p.id, "paid_in_full")
+    assert (updated.actual_str, updated.actual_numeric) == ("paid_in_full", 0)
+    assert updated.label_str == "charged_off"            # the prediction itself is unchanged
+    assert service.monitor.actuals == [updated]
+    assert service.repository.get(p.id).actual_str == "paid_in_full"
+
+
+def test_record_actual_regression():
+    service = make_service(score=2.3, model=HOUSING)
+    p = service.create("housing", "1", dict.fromkeys(FEATURES, 1.0))
+    updated = service.record_actual(p.id, 2.75)
+    assert (updated.actual_numeric, updated.actual_str) == (2.75, None)
+
+
+@pytest.mark.parametrize("model, actual, text", [
+    (SBA, "defaulted", "must be one of"),
+    (HOUSING, "high", "must be a number"),
+])
+def test_invalid_actual_is_rejected_and_not_monitored(model, actual, text):
+    service = make_service(model=model)
+    p = service.create("m", "1", dict.fromkeys(FEATURES, 1.0))
+    with pytest.raises(InvalidActual, match=text):
+        service.record_actual(p.id, actual)
+    assert service.monitor.actuals == []
+    assert service.repository.get(p.id).actual_str is None
+
+
+def test_actual_for_unknown_prediction_is_not_found():
+    with pytest.raises(PredictionNotFound):
+        make_service().record_actual("nope", "charged_off")
+
+
+def test_apply_actual_needs_a_model():
+    with pytest.raises(ValueError):
+        Prediction().apply_actual("charged_off")

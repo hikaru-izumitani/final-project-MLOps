@@ -6,6 +6,8 @@ Only versions listed under "versions" are served and warmed up at startup;
 comment one out to take it offline. A version's entry overrides the defaults for
 that version only; explainer_path and embedding_path are per version because each
 training run registers its own explainer and UMAP model.
+arize_environment (development / staging / production) says which deployment a
+version's predictions are tagged with in Arize; without it, ARIZE_ENVIRONMENT is used.
 """
 from __future__ import annotations
 
@@ -18,9 +20,11 @@ MODELS: dict[str, dict[str, Any]] = {
         "labels": ["paid_in_full", "charged_off"],
         "versions": {
             #"1": {"explainer_path": "sba-default-explainer/1",
-            #      "embedding_path": "sba-default-umap/1"},
+            #      "embedding_path": "sba-default-umap/1",
+            #      "arize_environment": "staging"},
             "2": {"explainer_path": "sba-default-explainer/2",
-                  "embedding_path": "sba-default-umap/2"},
+                  "embedding_path": "sba-default-umap/2",
+                  "arize_environment": "production"},
         },
     },
     "california-housing": {

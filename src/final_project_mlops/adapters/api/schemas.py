@@ -35,6 +35,15 @@ class PredictionRequest(BaseModel):
     )
 
 
+class ActualRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"example": {"actual": "charged_off"}})
+
+    actual: str | float = Field(
+        description="Ground truth. Classification: a class name, e.g. 'paid_in_full' or "
+        "'charged_off'. Regression: the true value.",
+    )
+
+
 class PredictionResponse(BaseModel):
     """Same field names as the domain Prediction (and the course's to_dict)."""
 

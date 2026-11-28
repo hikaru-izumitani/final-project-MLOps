@@ -40,3 +40,13 @@ class PredictionRepository(Protocol):
     def save(self, prediction: Prediction) -> None: ...
 
     def get(self, prediction_id: str) -> Prediction | None: ...
+
+
+class PredictionMonitor(Protocol):
+    """Model monitoring (Arize). Best effort: implementations never raise, because a
+    monitoring outage must not fail a prediction. Data that cannot be sent is kept
+    by the implementation for later resubmission."""
+
+    def log_prediction(self, prediction: Prediction) -> None: ...
+
+    def log_actual(self, prediction: Prediction) -> None: ...

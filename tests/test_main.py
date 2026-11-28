@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from final_project_mlops.adapters.api.controller import PredictionController
 from final_project_mlops.adapters.api.schemas import EXAMPLE_FEATURES
+from final_project_mlops.adapters.arize_gateway import ArizeGateway, NoMonitoring
 from final_project_mlops.adapters.db.repository import (
     SqlPredictionRepository,
     make_session_factory,
@@ -79,13 +80,14 @@ def client_with():
     """client_with(registry) -> TestClient whose controller uses that registry."""
     factory = make_session_factory("sqlite://")
 
-    def build(registry, explainer=None, embedder=None):
+    def build(registry, explainer=None, embedder=None, monitor=None):
         def controller():
             session = factory()
             try:
                 service = PredictionService(registry, SqlPredictionRepository(session),
                                             ExplainerService(explainer or FakeExplainer()),
-                                            EmbeddingService(embedder or FakeEmbedder()))
+                                            EmbeddingService(embedder or FakeEmbedder()),
+                                            monitor or NoMonitoring())
                 yield PredictionController(service)
             finally:
                 session.close()
@@ -266,4 +268,97 @@ def test_startup_warms_up_models_and_health_reports_it(monkeypatch):
     report = [{"model": "sba-default", "version": "2", "status": "ok", "seconds": 2.7}]
     monkeypatch.setattr(main, "warm_up", lambda: report)
     with TestClient(main.create_app()) as client:          # "with" runs the lifespan
-        assert client.get("/health").json() == {"status": "ok", "warm_up": report}
+        health = client.get("/health").json()
+    assert (health["status"], health["warm_up"]) == ("ok", report)
+    assert health["monitoring"] == {"arize": "off"}                   # tests/conftest.py
+
+
+
+# ---------- ground truth and Arize (HW8) ----------
+class Response:
+    status_code, text = 200, "ok"
+
+
+class FakeArizeClient:
+    """Captures what the real ArizeGateway would send to Arize."""
+
+    def __init__(self, fail=False):
+        self.calls, self.fail = [], fail
+        self.ml = self
+
+    def log_stream(self, **kwargs):
+        from concurrent.futures import Future
+
+        self.calls.append(kwargs)
+        future = Future()
+        if self.fail:
+            future.set_exception(ConnectionError("arize unreachable"))
+        else:
+            future.set_result(Response())
+        return future
+
+
+def arize(tmp_path, fail=False):
+    from final_project_mlops.config import MODELS
+
+    client = FakeArizeClient(fail)
+    return ArizeGateway(client, "space", MODELS, queue_path=tmp_path / "q.jsonl"), client
+
+
+def test_actual_is_stored_and_returned(client_with):
+    client = client_with(FakeRegistry(score=0.62))
+    created = client.post(URL, json={"features": EXAMPLE_FEATURES}).json()
+    response = client.post(f"/predictions/{created['id']}/actual", json={"actual": "paid_in_full"})
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["actual_str"], body["actual_numeric"], body["label_str"]) == ("paid_in_full", 0, "charged_off")
+    assert client.get(f"/predictions/{created['id']}").json()["actual_str"] == "paid_in_full"
+
+
+def test_regression_actual(client_with):
+    client = client_with(FakeRegistry(score=2.31, model=HOUSING))
+    created = client.post("/v1/california-housing/version/1/predict", json={"features": EXAMPLE_FEATURES}).json()
+    body = client.post(f"/predictions/{created['id']}/actual", json={"actual": 2.5}).json()
+    assert (body["actual_numeric"], body["actual_str"]) == (2.5, None)
+
+
+def test_unknown_class_is_422(client_with):
+    client = client_with(FakeRegistry())
+    created = client.post(URL, json={"features": EXAMPLE_FEATURES}).json()
+    response = client.post(f"/predictions/{created['id']}/actual", json={"actual": "defaulted"})
+    assert response.status_code == 422
+    assert "must be one of ['paid_in_full', 'charged_off']" in response.json()["error"]
+
+
+def test_actual_for_unknown_prediction_is_404(client_with):
+    response = client_with(FakeRegistry()).post("/predictions/nope/actual", json={"actual": "charged_off"})
+    assert response.status_code == 404
+
+
+def test_api_logs_prediction_and_actual_to_arize(client_with, tmp_path):
+    """End to end through the real API and the real ArizeGateway; only the network
+    call to Arize is replaced."""
+    gateway, arize_client = arize(tmp_path)
+    client = client_with(FakeRegistry(score=0.62), monitor=gateway)
+    created = client.post(URL, json={"features": EXAMPLE_FEATURES}).json()
+    client.post(f"/predictions/{created['id']}/actual", json={"actual": "charged_off"})
+
+    prediction, actual = arize_client.calls
+    assert prediction["prediction_id"] == actual["prediction_id"] == created["id"]
+    assert (prediction["model_name"], prediction["model_version"]) == ("sba-default", "2")
+    assert prediction["prediction_label"] == ("charged_off", 0.62)
+    assert prediction["features"] == EXAMPLE_FEATURES
+    assert prediction["shap_values"] == created["shap_values"]
+    assert list(prediction["embedding_features"]["umap"].vector) == [1.5, -0.25, 3.0]
+    assert prediction["tags"] == {"deployment": "production"}            # config.MODELS, version 2
+    assert actual["actual_label"] == "charged_off"
+    assert gateway.queued() == 0
+
+
+def test_arize_outage_does_not_fail_the_api_and_keeps_the_data(client_with, tmp_path):
+    gateway, _ = arize(tmp_path, fail=True)
+    client = client_with(FakeRegistry(), monitor=gateway)
+    created = client.post(URL, json={"features": EXAMPLE_FEATURES})
+    assert created.status_code == 201                                     # prediction still served
+    assert client.get(f"/predictions/{created.json()['id']}").status_code == 200
+    assert gateway.queued() == 1                                          # and kept for resending

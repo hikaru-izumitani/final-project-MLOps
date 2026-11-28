@@ -93,3 +93,24 @@ class Prediction:
         below, at_or_above = self.model.labels
         self.threshold = self.model.threshold
         self.label_str = at_or_above if score >= self.model.threshold else below
+
+    def apply_actual(self, actual: str | float) -> None:
+        """Business rule: record the ground truth once it is known.
+
+        Classification: actual is a class name from model.labels; actual_numeric is
+        its index (0 = labels[0], 1 = labels[1]) so accuracy can be computed.
+        Regression: actual is the true value.
+        """
+        if self.model is None:
+            raise ValueError("prediction has no model")
+        if self.model.type == REGRESSION:
+            if isinstance(actual, str):
+                raise ValueError(f"regression actual must be a number, got {actual!r}")
+            self.actual_numeric = float(actual)
+        else:
+            labels = self.model.labels or []
+            if actual not in labels:
+                raise ValueError(f"actual must be one of {labels}, got {actual!r}")
+            self.actual_str = str(actual)
+            self.actual_numeric = labels.index(str(actual))
+        self.updated = utc_now()

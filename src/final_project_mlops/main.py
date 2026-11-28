@@ -13,7 +13,7 @@ from fastapi import FastAPI, Request
 
 from final_project_mlops.adapters.api.errors import install_error_handlers
 from final_project_mlops.adapters.api.routes import router
-from final_project_mlops.bootstrap import warm_up
+from final_project_mlops.bootstrap import monitoring_status, warm_up
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -31,7 +31,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
         title="SBA Loan Default API",
         description="Probability that an SBA 7(a) loan is charged off, served from the MLflow Model Registry.",
-        version="0.2.0",
+        version="0.3.0",
     )
     install_error_handlers(app)
     app.include_router(router)
@@ -42,8 +42,13 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     def health(request: Request) -> dict[str, Any]:
-        """Liveness, plus which models were loaded at startup."""
-        return {"status": "ok", "warm_up": getattr(request.app.state, "warm_up", [])}
+        """Liveness, which models were loaded at startup, and whether Arize is on
+        (with the number of records waiting to be resent)."""
+        return {
+            "status": "ok",
+            "warm_up": getattr(request.app.state, "warm_up", []),
+            "monitoring": monitoring_status(),
+        }
 
     return app
 

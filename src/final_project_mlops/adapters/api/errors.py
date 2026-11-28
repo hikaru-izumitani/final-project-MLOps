@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from final_project_mlops.domain.errors import (
     EmbeddingFailed,
     ExplanationFailed,
+    InvalidActual,
     InvalidFeatures,
     ModelNotFound,
     PredictionNotFound,
@@ -23,6 +24,7 @@ STATUS_BY_ERROR: dict[type[Exception], int] = {
     ModelNotFound: 404,
     PredictionNotFound: 404,
     InvalidFeatures: 422,
+    InvalidActual: 422,
     RegistryUnavailable: 503,
     ExplanationFailed: 500,
     EmbeddingFailed: 500,

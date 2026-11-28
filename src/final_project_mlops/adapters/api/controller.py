@@ -5,6 +5,7 @@ Knows neither HTTP status codes nor the database.
 from __future__ import annotations
 
 from final_project_mlops.adapters.api.schemas import (
+    ActualRequest,
     PredictionRequest,
     PredictionResponse,
 )
@@ -21,3 +22,6 @@ class PredictionController:
 
     def get(self, prediction_id: str) -> PredictionResponse:
         return PredictionResponse.from_domain(self.service.get(prediction_id))
+
+    def record_actual(self, prediction_id: str, request: ActualRequest) -> PredictionResponse:
+        return PredictionResponse.from_domain(self.service.record_actual(prediction_id, request.actual))

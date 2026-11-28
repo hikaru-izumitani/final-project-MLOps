@@ -13,6 +13,10 @@ class InvalidFeatures(Exception):
     """Features do not match what the model was trained on (HTTP 422)."""
 
 
+class InvalidActual(Exception):
+    """Ground truth that does not fit the model, e.g. an unknown class name (HTTP 422)."""
+
+
 class RegistryUnavailable(Exception):
     """The model registry could not be reached (HTTP 503)."""
 

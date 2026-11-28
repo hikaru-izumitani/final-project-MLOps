@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 import final_project_mlops.training.generate_regression_model as reg
+from final_project_mlops.adapters.arize_gateway import NoMonitoring
 from final_project_mlops.adapters.mlflow_gateway import MlflowGateway
 from final_project_mlops.config import MODELS
 from final_project_mlops.domain.services import (
@@ -71,7 +72,7 @@ def test_api_service_serves_the_regression_model(registered):
     uri, _ = registered
     gateway = MlflowGateway(uri, MODELS)
     service = PredictionService(gateway, InMemoryRepository(), ExplainerService(gateway),
-                                EmbeddingService(gateway))
+                                EmbeddingService(gateway), NoMonitoring())
     features = synthetic_housing(1, seed=2)[0].iloc[0].to_dict()
 
     p = service.create("california-housing", "1", features)
