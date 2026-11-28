@@ -1,6 +1,8 @@
 """SQLAlchemy tables (the course's prediction_sql.py). Only the DB gateway knows these exist.
 
-Same tables and relationships as the course: models 1-* predictions 1-* shaps.
+Same tables and relationships as the course:
+    models 1-* predictions 1-* shaps
+                predictions 1-1 embeddings
 Differences on purpose:
 - JSON columns instead of CLOB: SQLAlchemy converts dict <-> JSON, no json.dumps/loads
 - Float instead of Numeric: reads back as float, not Decimal (no conversion in to_dict)
@@ -55,6 +57,11 @@ class PredictionSQL(Base):
         cascade="all, delete-orphan",
         order_by="ShapSQL.id",
     )
+    embedding: Mapped[EmbeddingSQL | None] = relationship(
+        back_populates="prediction",
+        uselist=False,                  # one embedding per prediction
+        cascade="all, delete-orphan",
+    )
 
 
 class ShapSQL(Base):
@@ -68,3 +75,17 @@ class ShapSQL(Base):
     shap_values: Mapped[dict] = mapped_column(JSON)
 
     prediction: Mapped[PredictionSQL] = relationship(back_populates="shaps")
+
+
+class EmbeddingSQL(Base):
+    """UMAP coordinates of one prediction, stored as a JSON list [x, y(, z)]."""
+
+    __tablename__ = "embeddings"
+
+    id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    prediction_id: Mapped[str] = mapped_column(ForeignKey("predictions.id"), unique=True)
+    embedding: Mapped[list | None] = mapped_column(JSON)
+    updated: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    prediction: Mapped[PredictionSQL] = relationship(back_populates="embedding")

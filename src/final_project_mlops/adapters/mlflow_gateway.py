@@ -1,8 +1,9 @@
 """Gateway to MLflow (outbound adapter).
 
-Implements two ports from domain/ports.py using the MLflow Model Registry:
+Implements three ports from domain/ports.py using the MLflow Model Registry:
     ModelRegistry   the model itself       (models:/<name>/<version>)
     Explainer       its SHAP explainer     (models:/<explainer_path> from config.MODELS)
+    Embedder        its UMAP model         (models:/<embedding_path> from config.MODELS)
 The only module in the API that imports mlflow, pandas or numpy.
 """
 from __future__ import annotations
@@ -17,6 +18,7 @@ import pandas as pd
 from mlflow.exceptions import MlflowException
 
 from final_project_mlops.domain.errors import (
+    EmbeddingFailed,
     ExplanationFailed,
     ModelNotFound,
     RegistryUnavailable,
@@ -29,10 +31,10 @@ logger = logging.getLogger(__name__)
 
 
 class MlflowGateway:
-    """ModelRegistry and Explainer ports -> MLflow.
+    """ModelRegistry, Explainer and Embedder ports -> MLflow.
 
-    For each (name, version) the MLflow model, its explainer and one domain Model
-    are each created once and reused for every later request (no reload, no
+    For each (name, version) the MLflow model, its explainer, its UMAP model and
+    one domain Model are each created once and reused for every later request (no reload, no
     re-download: this is the caching the SHAP user story asks for).
     """
 
@@ -42,6 +44,7 @@ class MlflowGateway:
         self._loaded: dict[tuple[str, str], Any] = {}      # (name, version) -> pyfunc model
         self._models: dict[tuple[str, str], Model] = {}    # (name, version) -> domain Model
         self._explainers: dict[str, Any] = {}               # explainer_path -> pyfunc explainer
+        self._embedders: dict[str, Any] = {}                # embedding_path -> pyfunc UMAP
 
     def get_model(self, name: str, version: str) -> Model:
         key = (name, version)
@@ -89,10 +92,22 @@ class MlflowGateway:
             )
         return {name: float(value) for name, value in zip(names, values, strict=True)}
 
+    def embed(self, model: Model, features: dict[str, float | None]) -> list[float]:
+        embedder = self._embedder_for(model)
+        try:
+            raw = embedder.predict(self._row(model, features))
+        except Exception as error:      # any failure inside UMAP becomes a domain error
+            raise EmbeddingFailed(f"UMAP computation failed: {error}") from error
+        values = np.asarray(raw, dtype=float)
+        # (rows, n_components) array or DataFrame -> first row
+        return [float(value) for value in (values[0] if values.ndim == 2 else values.reshape(-1))]
+
     def warm_up(self) -> list[dict[str, Any]]:
-        """Load every model version listed in config.MODELS, and its explainer, now
-        instead of on the first request. A version that fails to load is reported
-        and skipped, so one missing model does not stop the API from starting."""
+        """Load every model version listed in config.MODELS, its explainer and its
+        UMAP model now instead of on the first request. UMAP also runs one transform
+        on a row of zeros: its first transform compiles with numba, which takes
+        seconds. A version that fails is reported and skipped, so one missing model
+        does not stop the API from starting."""
         report: list[dict[str, Any]] = []
         for name, settings in self.models_config.items():
             for version in (settings.get("versions") or {}):
@@ -103,8 +118,10 @@ class MlflowGateway:
                     explainer_path = self._settings(name, version).get("explainer_path")
                     if explainer_path:
                         self._load_explainer(explainer_path)
+                    if self._settings(name, version).get("embedding_path"):
+                        self.embed(model, dict.fromkeys(self.feature_names(model), 0.0))
                     status = "ok"
-                except (ModelNotFound, ExplanationFailed, RegistryUnavailable) as error:
+                except (ModelNotFound, ExplanationFailed, EmbeddingFailed, RegistryUnavailable) as error:
                     status = f"skipped: {error}"
                 seconds = round(time.perf_counter() - started, 2)
                 report.append({"model": name, "version": version, "status": status, "seconds": seconds})
@@ -129,6 +146,25 @@ class MlflowGateway:
     def _row(self, model: Model, features: dict[str, float | None]) -> pd.DataFrame:
         names = self.feature_names(model)
         return pd.DataFrame([[features[n] for n in names]], columns=names, dtype="float64")
+
+    def _embedder_for(self, model: Model) -> Any:
+        embedding_path = self._settings(model.name, model.version).get("embedding_path")
+        if not embedding_path:
+            raise EmbeddingFailed(
+                "UMAP computation failed: embedding model is not configured for "
+                f"model '{model.name}' version '{model.version}'"
+            )
+        if embedding_path not in self._embedders:
+            mlflow.set_tracking_uri(self.tracking_uri)
+            try:
+                self._embedders[embedding_path] = mlflow.pyfunc.load_model(f"models:/{embedding_path}")
+            except MlflowException as error:
+                if error.error_code in NOT_FOUND_CODES:
+                    raise EmbeddingFailed(
+                        f"UMAP computation failed: embedding model '{embedding_path}' is not registered"
+                    ) from error
+                raise RegistryUnavailable(f"MLflow registry error: {error}") from error
+        return self._embedders[embedding_path]
 
     def _load_explainer(self, explainer_path: str) -> Any:
         if explainer_path not in self._explainers:

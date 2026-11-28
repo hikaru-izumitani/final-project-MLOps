@@ -4,12 +4,17 @@ from datetime import UTC
 import pytest
 
 from final_project_mlops.domain.errors import (
+    EmbeddingFailed,
     ExplanationFailed,
     InvalidFeatures,
     PredictionNotFound,
 )
 from final_project_mlops.domain.models import Model, Prediction
-from final_project_mlops.domain.services import ExplainerService, PredictionService
+from final_project_mlops.domain.services import (
+    EmbeddingService,
+    ExplainerService,
+    PredictionService,
+)
 
 FEATURES = ["no_emp", "gross_approved", "sba_share"]
 SBA = Model("sba-default", "2", type="BINARY_CLASSIFICATION", threshold=0.5,
@@ -45,6 +50,16 @@ class FakeExplainer:
         return values
 
 
+class FakeEmbedder:
+    def __init__(self, values=(0.5, -1.0, 2.0), fail: bool = False) -> None:
+        self.values, self.fail = list(values), fail
+
+    def embed(self, model, features):
+        if self.fail:
+            raise EmbeddingFailed("UMAP computation failed: embedding model is not configured")
+        return self.values
+
+
 class FakeRepository:
     def __init__(self) -> None:
         self.rows: dict[str, Prediction] = {}
@@ -56,9 +71,10 @@ class FakeRepository:
         return self.rows.get(prediction_id)
 
 
-def make_service(score=0.7, model=SBA, explainer=None):
+def make_service(score=0.7, model=SBA, explainer=None, embedder=None):
     return PredictionService(FakeRegistry(score, model), FakeRepository(),
-                             ExplainerService(explainer or FakeExplainer()))
+                             ExplainerService(explainer or FakeExplainer()),
+                             EmbeddingService(embedder or FakeEmbedder()))
 
 
 # ---------- the business rule ----------
@@ -162,3 +178,40 @@ def test_explainer_returning_wrong_features_is_rejected():
 def test_explaining_without_model_is_rejected():
     with pytest.raises(ExplanationFailed):
         ExplainerService(FakeExplainer()).create_explanation(Prediction())
+
+
+
+# ---------- UMAP embedding ----------
+def test_create_attaches_embedding():
+    p = make_service().create("m", "1", dict.fromkeys(FEATURES, 1.0))
+    assert p.embedding_values is not None
+    assert p.embedding_values.embeddings == [0.5, -1.0, 2.0]
+
+
+def test_two_dimensional_embedding_is_allowed():
+    p = make_service(embedder=FakeEmbedder([1.0, 2.0])).create("m", "1", dict.fromkeys(FEATURES, 1.0))
+    assert p.embedding_values is not None and p.embedding_values.embeddings == [1.0, 2.0]
+
+
+def test_embedding_failure_fails_the_request_and_saves_nothing():
+    service = make_service(embedder=FakeEmbedder(fail=True))
+    with pytest.raises(EmbeddingFailed, match="UMAP computation failed"):
+        service.create("m", "1", dict.fromkeys(FEATURES, 1.0))
+    assert service.repository.rows == {}
+
+
+@pytest.mark.parametrize("values, text", [
+    ([1.0], "expected 2 or 3 values, got 1"),
+    ([1.0, 2.0, 3.0, 4.0], "expected 2 or 3 values, got 4"),
+    ([1.0, float("nan"), 2.0], "non-finite"),
+])
+def test_bad_embedding_is_rejected(values, text):
+    service = make_service(embedder=FakeEmbedder(values))
+    with pytest.raises(EmbeddingFailed, match=text):
+        service.create("m", "1", dict.fromkeys(FEATURES, 1.0))
+    assert service.repository.rows == {}
+
+
+def test_embedding_without_model_is_rejected():
+    with pytest.raises(EmbeddingFailed):
+        EmbeddingService(FakeEmbedder()).create_embedding(Prediction())

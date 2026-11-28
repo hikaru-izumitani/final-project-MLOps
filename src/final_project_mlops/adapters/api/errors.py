@@ -9,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from final_project_mlops.domain.errors import (
+    EmbeddingFailed,
     ExplanationFailed,
     InvalidFeatures,
     ModelNotFound,
@@ -24,6 +25,7 @@ STATUS_BY_ERROR: dict[type[Exception], int] = {
     InvalidFeatures: 422,
     RegistryUnavailable: 503,
     ExplanationFailed: 500,
+    EmbeddingFailed: 500,
 }
 
 

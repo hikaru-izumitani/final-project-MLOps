@@ -19,3 +19,7 @@ class RegistryUnavailable(Exception):
 
 class ExplanationFailed(Exception):
     """SHAP values could not be computed, e.g. no explainer is configured (HTTP 500)."""
+
+
+class EmbeddingFailed(Exception):
+    """UMAP coordinates could not be computed, e.g. no embedding model is configured (HTTP 500)."""

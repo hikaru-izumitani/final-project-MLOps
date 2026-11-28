@@ -22,11 +22,15 @@ from final_project_mlops.adapters.db.repository import (
 )
 from final_project_mlops.adapters.mlflow_gateway import MlflowGateway
 from final_project_mlops.config import MODELS
-from final_project_mlops.domain.services import ExplainerService, PredictionService
+from final_project_mlops.domain.services import (
+    EmbeddingService,
+    ExplainerService,
+    PredictionService,
+)
 
 
 @lru_cache
-def get_registry() -> MlflowGateway:     # gateway that implements ModelRegistry and Explainer
+def get_registry() -> MlflowGateway:     # implements ModelRegistry, Explainer, Embedder
     """One per process: loaded models and Model objects stay in memory between requests."""
     return MlflowGateway(os.getenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:8080"), MODELS)
 
@@ -40,11 +44,12 @@ def get_controller() -> Iterator[PredictionController]:
     """One DB session per request, closed when the response is sent."""
     session = get_session_factory()()
     try:
-        gateway = get_registry()     # one MlflowGateway serves both ports
+        gateway = get_registry()     # one MlflowGateway serves all three ports
         service = PredictionService(
             registry=gateway,
             repository=SqlPredictionRepository(session),
             explainer_service=ExplainerService(explainer=gateway),
+            embedding_service=EmbeddingService(embedder=gateway),
         )
         yield PredictionController(service)
     finally:
@@ -52,8 +57,8 @@ def get_controller() -> Iterator[PredictionController]:
 
 
 def warm_up() -> list[dict[str, Any]]:
-    """Called once at startup (main.py lifespan): load the configured models and
-    explainers so the first request is as fast as the rest."""
+    """Called once at startup (main.py lifespan): load the configured models,
+    explainers and UMAP models so the first request is as fast as the rest."""
     if os.getenv("WARM_UP_MODELS", "true").lower() in {"0", "false", "no"}:
         return []
     return get_registry().warm_up()

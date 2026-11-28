@@ -5,7 +5,6 @@ Differences on purpose:
 - no to_sql / from_sql: conversion to and from the database lives in the repository
 - no _model / _explainer / _embedding: the loaded MLflow objects live in the gateway
 - timestamps are timezone-aware UTC (Arize and cross-machine comparisons need it)
-- embedding_values comes later, with the UMAP stage
 """
 from __future__ import annotations
 
@@ -52,6 +51,17 @@ class Shap:
 
 
 @dataclass
+class Embedding:
+    """UMAP coordinates of one prediction's input row (the course's Embedding).
+
+    embeddings: [x, y] or [x, y, z]; the length is the UMAP model's n_components.
+    """
+
+    id: str = field(default_factory=get_id)
+    embeddings: list[float] | None = None
+
+
+@dataclass
 class Prediction:
     id: str = field(default_factory=get_id)
     model: Model | None = None
@@ -63,6 +73,7 @@ class Prediction:
     actual_str: str | None = None            # filled later by /actual
     actual_numeric: int | float | None = None
     shap_values: list[Shap] = field(default_factory=list)
+    embedding_values: Embedding | None = None    # one per prediction
     updated: datetime | None = field(default_factory=utc_now)
     created: datetime | None = field(default_factory=utc_now)
 

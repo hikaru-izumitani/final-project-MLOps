@@ -8,7 +8,11 @@ import pytest
 import final_project_mlops.training.generate_regression_model as reg
 from final_project_mlops.adapters.mlflow_gateway import MlflowGateway
 from final_project_mlops.config import MODELS
-from final_project_mlops.domain.services import ExplainerService, PredictionService
+from final_project_mlops.domain.services import (
+    EmbeddingService,
+    ExplainerService,
+    PredictionService,
+)
 
 COLUMNS = ["MedInc", "HouseAge", "AveRooms", "AveBedrms",
            "Population", "AveOccup", "Latitude", "Longitude"]
@@ -62,10 +66,12 @@ def test_main_registers_model_explainer_and_embedding(registered):
 
 def test_api_service_serves_the_regression_model(registered):
     """The registered model and explainer go through the real MLflow gateway and
-    the domain: the value lands in score and label_numeric, SHAP in shap_values."""
+    the domain: the value lands in score and label_numeric, SHAP in shap_values,
+    UMAP coordinates in embedding_values."""
     uri, _ = registered
     gateway = MlflowGateway(uri, MODELS)
-    service = PredictionService(gateway, InMemoryRepository(), ExplainerService(gateway))
+    service = PredictionService(gateway, InMemoryRepository(), ExplainerService(gateway),
+                                EmbeddingService(gateway))
     features = synthetic_housing(1, seed=2)[0].iloc[0].to_dict()
 
     p = service.create("california-housing", "1", features)
@@ -81,3 +87,9 @@ def test_api_service_serves_the_regression_model(registered):
     # SHAP from california-housing-explainer/1 (config.MODELS), one value per feature
     assert p.shap_values[0].label is None
     assert list(p.shap_values[0].shap_values) == COLUMNS
+
+    # UMAP from california-housing-umap/1 (config.MODELS): same coordinates as calling it directly
+    direct = np.asarray(mlflow.pyfunc.load_model("models:/california-housing-umap/1").predict(
+        pd.DataFrame([features], columns=COLUMNS)))[0]
+    assert p.embedding_values is not None
+    assert p.embedding_values.embeddings == pytest.approx(direct.tolist())

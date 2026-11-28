@@ -13,8 +13,14 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from final_project_mlops.adapters.db.orm import Base, ModelSQL, PredictionSQL, ShapSQL
-from final_project_mlops.domain.models import Model, Prediction, Shap
+from final_project_mlops.adapters.db.orm import (
+    Base,
+    EmbeddingSQL,
+    ModelSQL,
+    PredictionSQL,
+    ShapSQL,
+)
+from final_project_mlops.domain.models import Embedding, Model, Prediction, Shap
 
 
 def make_session_factory(database_url: str) -> sessionmaker[Session]:
@@ -60,6 +66,7 @@ class SqlPredictionRepository:
                 ShapSQL(id=shap.id, label=shap.label, shap_values=shap.shap_values)
                 for shap in prediction.shap_values
             ],
+            embedding=self._embedding_row(prediction),
         ))
         self.session.commit()
 
@@ -86,8 +93,23 @@ class SqlPredictionRepository:
             actual_str=row.actual_str,
             actual_numeric=row.actual_numeric,
             shap_values=[Shap(id=s.id, label=s.label, shap_values=s.shap_values) for s in row.shaps],
+            embedding_values=(
+                Embedding(id=row.embedding.id, embeddings=row.embedding.embedding)
+                if row.embedding is not None else None
+            ),
             updated=_as_utc(row.updated),
             created=_as_utc(row.created),
+        )
+
+    @staticmethod
+    def _embedding_row(prediction: Prediction) -> EmbeddingSQL | None:
+        if prediction.embedding_values is None:
+            return None
+        return EmbeddingSQL(
+            id=prediction.embedding_values.id,
+            embedding=prediction.embedding_values.embeddings,
+            updated=prediction.updated,
+            created=prediction.created,
         )
 
     def _model_row(self, model: Model) -> ModelSQL:

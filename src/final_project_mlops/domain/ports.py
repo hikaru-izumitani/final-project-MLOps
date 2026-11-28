@@ -30,6 +30,12 @@ class Explainer(Protocol):
         ...
 
 
+class Embedder(Protocol):
+    def embed(self, model: Model, features: dict[str, float | None]) -> list[float]:
+        """UMAP coordinates of one row, e.g. [x, y, z]. Raises EmbeddingFailed."""
+        ...
+
+
 class PredictionRepository(Protocol):
     def save(self, prediction: Prediction) -> None: ...
 

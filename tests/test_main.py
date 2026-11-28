@@ -11,12 +11,17 @@ from final_project_mlops.adapters.db.repository import (
 )
 from final_project_mlops.bootstrap import get_controller
 from final_project_mlops.domain.errors import (
+    EmbeddingFailed,
     ExplanationFailed,
     ModelNotFound,
     RegistryUnavailable,
 )
 from final_project_mlops.domain.models import Model
-from final_project_mlops.domain.services import ExplainerService, PredictionService
+from final_project_mlops.domain.services import (
+    EmbeddingService,
+    ExplainerService,
+    PredictionService,
+)
 from final_project_mlops.main import app
 
 URL = "/v1/sba-default/version/2/predict"
@@ -58,17 +63,29 @@ class FakeExplainer:
         return {name: round(0.01 * (i + 1), 2) for i, name in enumerate(features)}
 
 
+class FakeEmbedder:
+    def __init__(self, values=(1.5, -0.25, 3.0), fail=False):
+        self.values, self.fail = list(values), fail
+
+    def embed(self, model, features):
+        if self.fail:
+            raise EmbeddingFailed(
+                f"UMAP computation failed: embedding model is not configured for model '{model.name}'")
+        return self.values
+
+
 @pytest.fixture
 def client_with():
     """client_with(registry) -> TestClient whose controller uses that registry."""
     factory = make_session_factory("sqlite://")
 
-    def build(registry, explainer=None):
+    def build(registry, explainer=None, embedder=None):
         def controller():
             session = factory()
             try:
                 service = PredictionService(registry, SqlPredictionRepository(session),
-                                            ExplainerService(explainer or FakeExplainer()))
+                                            ExplainerService(explainer or FakeExplainer()),
+                                            EmbeddingService(embedder or FakeEmbedder()))
                 yield PredictionController(service)
             finally:
                 session.close()
@@ -168,6 +185,7 @@ def test_every_prediction_is_logged(client_with, caplog):
     for text in [body["id"], "model=sba-default", "version=2", "score=0.62", "label=charged_off", "'no_emp': 4.0"]:
         assert text in line
     assert "shap={" in line
+    assert "embedding=[1.5, -0.25, 3.0]" in line
 
 
 def test_validation_failures_are_logged_and_keep_fastapi_response(client_with, caplog):
@@ -208,6 +226,38 @@ def test_shap_failure_returns_descriptive_error_and_saves_nothing(client_with):
     assert response.json()["error"].startswith("SHAP computation failed: explainer is not configured")
     with client_with.factory() as session:
         assert session.scalar(select(func.count()).select_from(PredictionSQL)) == 0
+
+
+# ---------- UMAP embedding (HW7) ----------
+def test_response_contains_embedding_coordinates(client_with):
+    body = client_with(FakeRegistry()).post(URL, json={"features": EXAMPLE_FEATURES}).json()
+    assert body["embeddings"] == {"kind": "inputs", "x": 1.5, "y": -0.25, "z": 3.0}
+
+
+def test_two_dimensional_embedding_has_no_z(client_with):
+    client = client_with(FakeRegistry(), embedder=FakeEmbedder([0.1, 0.2]))
+    body = client.post(URL, json={"features": EXAMPLE_FEATURES}).json()
+    assert body["embeddings"] == {"kind": "inputs", "x": 0.1, "y": 0.2}
+
+
+def test_embedding_is_stored_with_the_prediction(client_with):
+    client = client_with(FakeRegistry())
+    created = client.post(URL, json={"features": EXAMPLE_FEATURES}).json()
+    assert client.get(f"/predictions/{created['id']}").json()["embeddings"] == created["embeddings"]
+
+
+def test_embedding_failure_returns_descriptive_error_and_saves_nothing(client_with):
+    from sqlalchemy import func, select
+
+    from final_project_mlops.adapters.db.orm import EmbeddingSQL, PredictionSQL
+
+    client = client_with(FakeRegistry(), embedder=FakeEmbedder(fail=True))
+    response = client.post(URL, json={"features": EXAMPLE_FEATURES})
+    assert response.status_code == 500
+    assert response.json()["error"].startswith("UMAP computation failed: embedding model is not configured")
+    with client_with.factory() as session:
+        assert session.scalar(select(func.count()).select_from(PredictionSQL)) == 0
+        assert session.scalar(select(func.count()).select_from(EmbeddingSQL)) == 0
 
 
 def test_startup_warms_up_models_and_health_reports_it(monkeypatch):

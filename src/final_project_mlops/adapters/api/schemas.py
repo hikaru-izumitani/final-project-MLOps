@@ -56,6 +56,10 @@ class PredictionResponse(BaseModel):
         description="Feature -> SHAP contribution to the prediction. For sba-default the "
         "unit is log-odds of 'charged_off': positive raises the risk, negative lowers it.",
     )
+    embeddings: dict[str, str | float] | None = Field(
+        description="UMAP coordinates of the input row, as in the course: "
+        "{'kind': 'inputs', 'x': ..., 'y': ..., 'z': ...} ('z' only for a 3-D UMAP).",
+    )
     features: dict[str, float | None]
     created: datetime | None
     updated: datetime | None
@@ -78,10 +82,23 @@ class PredictionResponse(BaseModel):
             actual_numeric=p.actual_numeric,
             # flatten like the course's to_dict(): the first (positive-class) Shap
             shap_values=p.shap_values[0].shap_values if p.shap_values else None,
+            embeddings=_embeddings(p),
             features=p.features,
             created=p.created,
             updated=p.updated,
         )
+
+
+AXES = ("x", "y", "z")
+
+
+def _embeddings(p: Prediction) -> dict[str, str | float] | None:
+    """[x, y, z] -> {"kind": "inputs", "x": ..., "y": ..., "z": ...}, like the course's to_dict()."""
+    if p.embedding_values is None or not p.embedding_values.embeddings:
+        return None
+    axes = dict(zip(AXES, p.embedding_values.embeddings, strict=False))
+    return {"kind": "inputs", **axes}
+
 
 
 class ErrorResponse(BaseModel):
