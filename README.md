@@ -1,5 +1,164 @@
 # Final Project for MLOps
 
+An inference API for SBA 7(a) small-business loans: it predicts the probability that
+a loan is charged off, explains each prediction with SHAP and an LLM, and monitors
+the model in production with Arize.
+
+| Part | Tools |
+|---|---|
+| Training, model registry | scikit-learn, MLflow |
+| Explainability | SHAP (per-feature contributions), UMAP (3-D embedding) |
+| API | FastAPI, hexagonal architecture (ports and adapters), SQLAlchemy + SQLite |
+| Background work | Celery with Redis |
+| LLM explanation | Groq (`openai/gpt-oss-120b`) through the OpenAI SDK |
+| Monitoring | Arize |
+| Quality | pytest, ruff, mypy, GitHub Actions, SonarQube Cloud |
+
+Contents: [Architecture](#architecture) · [Setup](#setup) · [Training](#training) ·
+[Running the API](#running-the-api) · [Tests and CI](#tests-and-ci)
+
+## Architecture
+
+### Ports and adapters
+
+The domain (`src/final_project_mlops/domain/`) is plain Python: dataclasses, use
+cases (services) and ports (`typing.Protocol`). It imports no framework. Adapters
+implement the ports, and `bootstrap.py` (the composition root) plugs them in, so
+any external system can be replaced, and faked in tests, without touching the domain.
+
+```mermaid
+flowchart LR
+    client(["Client / Swagger UI"])
+
+    subgraph inbound["Inbound adapters"]
+        api["HTTP API<br/>routes, controller, schemas"]
+        worker["Celery worker<br/>adapters/tasks.py"]
+    end
+
+    subgraph domain["Domain: pure Python, no frameworks"]
+        services["Services<br/>use cases"]
+        models["Models<br/>dataclasses"]
+        ports["Ports<br/>Protocols"]
+    end
+
+    subgraph outbound["Outbound adapters"]
+        mlflowgw["MlflowGateway"]
+        repo["SqlPredictionRepository"]
+        queue["CeleryTaskQueue"]
+        arizegw["ArizeGateway"]
+        groq["GroqNarrator"]
+    end
+
+    mlflow[("MLflow<br/>model registry")]
+    sqlite[("SQLite")]
+    redis[("Redis")]
+    arize[("Arize")]
+    groqapi[("Groq API")]
+
+    client --> api
+    api --> services
+    worker --> services
+    services --> models
+    services --> ports
+    mlflowgw -. implements .-> ports
+    repo -. implements .-> ports
+    queue -. implements .-> ports
+    arizegw -. implements .-> ports
+    groq -. implements .-> ports
+    mlflowgw --> mlflow
+    repo --> sqlite
+    queue --> redis
+    redis --> worker
+    arizegw --> arize
+    groq --> groqapi
+```
+
+### Prediction flow
+
+The label is computed in the request. SHAP and UMAP are CPU-heavy, so they run in a
+Celery worker, in parallel (a chord). Monitoring waits for both, so Arize always
+receives the complete record.
+
+```mermaid
+flowchart TD
+    post["POST /v1/{model}/version/{v}/predict"] --> score["Score and save<br/>in the request, milliseconds"]
+    score --> chord["Queue a Celery chord in Redis"]
+    score -- "block=false" --> r202(["202 with label and task ids"])
+    chord --> shap["SHAP task<br/>Celery worker"]
+    chord --> umap["UMAP task<br/>Celery worker"]
+    shap --> monitor["Monitor task<br/>complete record to Arize"]
+    umap --> monitor
+    shap -. "block=true waits for both" .-> r201(["201 with SHAP and embedding"])
+    umap -.-> r201
+
+    classDef api fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef bg fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    class post,score,r202,r201 api
+    class chord,shap,umap,monitor bg
+```
+
+### LLM explanation flow
+
+Code computes, the LLM explains. The LLM receives only numbers that code has
+already computed, and every number, feature name and neighbour it mentions is
+checked against that data before anything is returned.
+
+```mermaid
+flowchart TD
+    get["GET /predictions/{id}/explainer"] --> nearest["Find nearest predictions<br/>code: UMAP distance, same model version"]
+    nearest --> context["Build grounded context<br/>code: numbers pre-formatted"]
+    context --> llm["Write the explanation<br/>Groq LLM"]
+    llm --> verify{"Verify against context<br/>code: numbers, names, neighbors"}
+    verify -- "unsupported: retry once" --> llm
+    verify -- "still unsupported" --> r502(["502 rejected"])
+    verify -- "verified" --> fill["Fill missing bullets<br/>code: one per neighbor"]
+    fill --> r200(["200 prediction + summary, neighbors, differences"])
+
+    classDef code fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef llmc fill:#FAECE7,stroke:#993C1D,color:#712B13
+    class nearest,context,verify,fill code
+    class llm,r502 llmc
+```
+
+## Setup
+
+### 1. Requirements
+
+| Tool | Why | Install |
+|---|---|---|
+| Git | Clone the repository | `xcode-select --install` on macOS |
+| uv | Python, virtual environment and dependencies | `curl -LsSf https://astral.sh/uv/install.sh \| sh` or `brew install uv` |
+| Python 3.13 | Set in `.python-version` | Downloaded by uv when missing |
+| Redis | Task queue for the Celery worker (API only) | `brew install redis` |
+
+### 2. Clone and install
+
+```bash
+git clone https://github.com/hikaru-izumitani/final-project-MLOps.git
+cd final-project-MLOps
+uv sync                      # creates .venv and installs all dependencies, incl. pytest and ruff
+uv run pytest -q             # optional check: runs without MLflow, Redis or API keys
+```
+
+Run every command below from this folder, with `uv run` in front: it uses the
+project's virtual environment, so there is nothing to activate.
+
+### 3. Configure
+
+```bash
+cp .env.example .env         # git-ignored; every setting has a default
+```
+
+Fill in the keys you need:
+
+| Variable in `.env` | Needed for | Where to get it |
+|---|---|---|
+| `GROQ_API_KEY` | `GET /predictions/{id}/explainer` (otherwise `503`) | https://console.groq.com/keys |
+| `ARIZE_API_KEY`, `ARIZE_SPACE_ID` | Monitoring (otherwise it is switched off) | Arize: Settings → Account Settings → API Keys; Space settings |
+
+Training needs no keys. Next: get the data and train the model ([Training](#training)),
+then start the API ([Running the API](#running-the-api)).
+
 ## Training
 
 The model predicts the probability that an SBA 7(a) small-business loan is charged off (PD, probability of default), using only information known when the loan is approved.
@@ -57,74 +216,217 @@ uv run pytest tests/training/test_generate_sba_model.py -v
 
 They use synthetic rows with the same columns as `SBAnational.csv`, so neither the real data nor an MLflow server is needed (CI runs them too).
 
-## Running the API with background tasks (Celery + Redis)
+## Running the API
 
-Scoring stays in the HTTP request (milliseconds). SHAP, the UMAP embedding and the
-Arize upload are CPU-heavy or slow, so a Celery worker runs them in the background,
-with Redis as the broker (task queue) and the result backend (task states).
+### 1. Before you start
 
-```
-POST /predict --> score --> save --> chord( [SHAP, UMAP] ) --> monitor (Arize)
-                                          ^ Redis queue, run by the Celery worker
-```
+- [Setup](#setup) is done (`uv sync`, `.env`).
+- Redis is running: `brew services start redis`, then `redis-cli ping` → `PONG`.
+- The models are registered in MLflow (see [Training](#training)). Which model
+  versions the API serves is set in `src/final_project_mlops/config.py` (`MODELS`):
+  only versions listed there are loaded.
 
-Start each process in its own terminal, from the project folder:
+### 2. Start the services
+
+Use three terminals, all from the project folder (Redis already runs as a
+background service). Start them in this order.
 
 ```bash
-brew install redis && brew services start redis     # once; `redis-cli ping` -> PONG
+# terminal 1: MLflow tracking server and model registry (http://127.0.0.1:8080)
 uv run mlflow server --port 8080 --backend-store-uri sqlite:///mlruns.db
+
+# terminal 2: Celery worker (SHAP, UMAP and Arize upload)
 uv run celery -A final_project_mlops.celery_app worker --pool=threads --concurrency=4 -l info
+
+# terminal 3: the API (http://127.0.0.1:8000)
 uv run fastapi dev src/final_project_mlops/main.py
 ```
 
-The worker is ready when it logs `ready.` and `worker warm-up ... ok`.
-Use `--pool=threads` (or `solo`) on macOS. The default `prefork` pool, which forks
-child processes, is the one that enforces task time limits; on Linux it works
-because the models are loaded in each child after forking (forking a process that
-already loaded UMAP/OpenMP aborts).
+- The worker is ready when it logs `ready.` and `worker warm-up sba-default:2 ok`.
+- The API is ready when it logs `Application startup complete.` At startup it loads
+  every configured model, explainer and UMAP model (warm-up), so the first request
+  is as fast as the others.
+- Check `http://127.0.0.1:8000/health`: `warm_up` lists the loaded models and
+  `monitoring` shows whether Arize is on.
+- Without Redis, set `TASKS_EAGER=true` in `.env`: the tasks then run inside the
+  API process and the worker is not needed.
 
-| Call | Response |
-|---|---|
-| `POST /v1/{model}/version/{v}/predict` (default `block=true`) | `201`, waits for SHAP and the embedding; full record plus `tasks` |
-| `POST ...?block=false` | `202` at once with the label and `tasks` (task ids); SHAP/embedding are `null` |
-| `GET /tasks/{task_id}` | `PENDING` / `STARTED` / `RETRY` / `SUCCESS` / `FAILURE` (always `200`) |
-| `GET /predictions/{id}` | the stored record, with SHAP and embedding once the tasks finished |
+### 3. Try it in Swagger UI
 
-Task ids are `<prediction_id>-explanation`, `-embedding` and `-monitoring`.
-Transient errors (MLflow or the database unreachable) are retried 3 times with
-exponential backoff; domain errors (e.g. no explainer configured) fail at once.
-Retries are safe because each task skips work that is already stored.
+Open **http://127.0.0.1:8000/docs**. For each endpoint: open it, click
+**Try it out**, fill in the fields, then **Execute**.
 
-Settings (`.env`): `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` (default
-`redis://localhost:6379/0`), `BLOCK_TIMEOUT_SECONDS` (default 30), and
-`TASKS_EAGER=true` to run the tasks inside the API without Redis or a worker
-(the test suite and CI run this way).
+1. **Predict.** `POST /v1/{model_name}/version/{model_version}/predict` with
+   `model_name` = `sba-default`, `model_version` = `2`. The request body is already
+   filled with an example loan. The response (`201`) has `label`, `score`,
+   `shap_values`, `embeddings` and `tasks`. Copy its `id`.
+2. **Predict without waiting.** Same call with `block` = `false`: the response is
+   `202` at once, with the label but `shap_values` and `embeddings` still `null`.
+3. **Follow a task.** `GET /tasks/{task_id}` with one of the ids in `tasks`, e.g.
+   `<id>-explanation`: `PENDING` → `STARTED` → `SUCCESS`.
+4. **Read a prediction.** `GET /predictions/{prediction_id}`: the stored record,
+   with SHAP values and the embedding once the tasks have finished.
+5. **Explain it.** Create two or three more predictions with slightly different
+   features (e.g. `no_emp`, `gross_approved`, `urban_rural`), then call
+   `GET /predictions/{prediction_id}/explainer` for the first one: it adds
+   `summary`, `nearest_predictions`, `differences` and `identical_inputs`.
+6. **Record the outcome.** `POST /predictions/{prediction_id}/actual` with
+   `{"actual": "charged_off"}` or `{"actual": "paid_in_full"}`. It is stored and sent
+   to Arize, joined to the prediction by its id.
 
-## LLM explanation (Groq)
-
-`GET /predictions/{id}/explainer` returns the stored prediction plus `summary`,
-`nearest_predictions`, `differences`, `comparison` and a fixed `disclaimer`.
-Set `GROQ_API_KEY` in `.env` (without it the endpoint answers `503`).
-
-Design: **code computes, the LLM explains.**
-- Nearest predictions: Euclidean distance between UMAP coordinates of the **same
-  model version** (UMAP preserves neighbourhoods by distance; cosine similarity is
-  returned for reference only). Score and feature differences are computed by code.
-- The LLM (Groq `openai/gpt-oss-120b`, JSON mode, `reasoning_effort=low`) receives
-  only that pre-formatted data. Every number, feature name and "Neighbor N" in its
-  answer is checked against the data: an unverifiable summary is regenerated once
-  and then rejected (`502`); unverifiable bullets are replaced by code-written ones.
-- No free text from users reaches the prompt (features are numbers), the label comes
-  from the model, and the LLM is told not to approve or deny.
-- Errors: `404` unknown id, `409` SHAP/embedding still running, `502` LLM failed or
-  unverifiable, `503` not configured, `504` timeout (`LLM_TIMEOUT_SECONDS`).
-- The endpoint is `async`: requests waiting for the LLM do not block others.
+The same with curl:
 
 ```bash
-GROQ_LIVE_API_KEY=$GROQ_API_KEY uv run pytest tests/test_groq_live.py -v -s   # real Groq call
+curl -s -X POST "http://127.0.0.1:8000/v1/sba-default/version/2/predict?block=false" \
+  -H "Content-Type: application/json" \
+  -d '{"features": {"no_emp": 4, "new_business": 1, "create_job": 0, "retained_job": 0,
+       "is_franchise": 0, "urban_rural": 1, "rev_line_cr": 0, "low_doc": 1,
+       "gross_approved": 60000, "sba_share": 0.8, "same_state_bank": 0, "naics_sector": 45}}'
+curl -s http://127.0.0.1:8000/tasks/<prediction_id>-explanation
+curl -s http://127.0.0.1:8000/predictions/<prediction_id>/explainer
 ```
 
-## uv
+### 4. Endpoints
+
+| Method and path | Returns |
+|---|---|
+| `POST /v1/{model}/version/{v}/predict` | `201` complete prediction (`block=true`, default) or `202` label and task ids (`block=false`) |
+| `GET /predictions/{id}` | The stored prediction |
+| `GET /predictions/{id}/explainer` | The prediction plus the LLM explanation |
+| `POST /predictions/{id}/actual` | Records the ground truth and sends it to Arize |
+| `GET /tasks/{task_id}` | `PENDING`, `STARTED`, `RETRY`, `SUCCESS` or `FAILURE` (always `200`) |
+| `GET /health` | Loaded models and monitoring status |
+
+Errors are JSON `{"error": "..."}`: `404` unknown model version or prediction, `409`
+SHAP or embedding still running, `422` wrong features or actual, `500` SHAP or UMAP
+failed, `502` LLM failed or its answer could not be verified, `503` MLflow, Redis or
+the LLM not available, `504` LLM timeout.
+
+### 5. Background tasks (Celery + Redis)
+
+- Task ids are `<prediction_id>-explanation`, `-embedding` and `-monitoring`.
+- Transient errors (MLflow or the database unreachable) are retried 3 times with
+  exponential backoff; domain errors (e.g. no explainer configured) fail at once.
+  Retries are safe because each task skips work that is already stored.
+- Time limits: SHAP 60 s, UMAP 120 s, monitoring 30 s (soft limits). They are
+  enforced by the `prefork` pool; on macOS use `--pool=threads` (or `solo`), since
+  forking a process that has loaded UMAP (numba, OpenMP) is unsafe. On Linux,
+  `prefork` works because the models are loaded in each child after forking.
+- If Redis is down, prediction requests answer `503` within a second.
+- Settings: `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` (default
+  `redis://localhost:6379/0`), `BLOCK_TIMEOUT_SECONDS` (default 30), `TASKS_EAGER`.
+
+### 6. LLM explanation (Groq)
+
+- **Nearest predictions:** Euclidean distance between UMAP coordinates of the **same
+  model version** (UMAP preserves neighbourhoods by distance; cosine similarity is
+  returned for reference only). Stored predictions with exactly the same inputs are
+  counted in `identical_inputs`, with their known outcomes, instead of taking a
+  neighbour slot.
+- **Grounding:** the LLM receives only pre-formatted model output, feature values,
+  SHAP values and neighbour differences. No free text from users reaches the prompt.
+- **Verification:** an unverifiable summary is regenerated once, then rejected
+  (`502`). Unverifiable or missing difference bullets are replaced by code-written
+  ones, one per neighbour.
+- **Responsibility:** the label comes from the model; the LLM is told not to
+  approve or deny, and every response carries a fixed disclaimer.
+- The endpoint is `async`: requests waiting for the LLM do not block others.
+- Settings: `GROQ_API_KEY`, `LLM_MODEL` (default `openai/gpt-oss-120b`),
+  `LLM_TIMEOUT_SECONDS` (default 20), `NEAREST_K` (default 3).
+
+### 7. Monitoring (Arize)
+
+Each completed prediction (features, label and score, SHAP values, UMAP embedding)
+and each recorded actual is sent to Arize without blocking the request. The
+`deployment` tag (`development`, `staging`, `production`) comes from
+`ARIZE_ENVIRONMENT`, or per model version from `arize_environment` in
+`config.MODELS`. Records Arize does not accept are kept, with their full payload, in
+`arize_queue.jsonl`, and can be resent:
+
+```bash
+uv run python -m final_project_mlops.resend_arize
+```
+
+Set `ARIZE_ENABLED=false` to switch monitoring off.
+
+## Tests and CI
+
+### Run the checks locally
+
+```bash
+uv run pytest                              # all tests: no MLflow server, Redis or API keys needed
+uv run pytest --cov=final_project_mlops    # with a coverage report
+uv run ruff check .                        # lint (add --fix to apply safe fixes)
+```
+
+The tests run Celery eagerly (in-process, `TASKS_EAGER=true` in `tests/conftest.py`)
+and replace MLflow, Groq and Arize with fakes or temporary stores, so they are fast
+and never call a paid or external service. Two live tests run only when their keys
+are set:
+
+```bash
+set -a; source .env; set +a
+GROQ_LIVE_API_KEY=$GROQ_API_KEY uv run pytest tests/test_groq_live.py -v -s
+ARIZE_LIVE_API_KEY=$ARIZE_API_KEY ARIZE_LIVE_SPACE_ID=$ARIZE_SPACE_ID uv run pytest tests/test_arize_live.py -v
+```
+
+| Tool | What it checks | Configuration |
+|---|---|---|
+| pytest + pytest-cov | Unit, API and end-to-end tests; line coverage | `[tool.pytest.ini_options]` in `pyproject.toml` (`testpaths`, warning filters) |
+| Ruff | Lint: ruff's default rule set (about 400 rules: pyflakes, pycodestyle, import order, bugbear, bandit security checks, pylint, pyupgrade …) | No config file: the defaults apply |
+| SonarQube Cloud | Quality gate on new code: coverage, bugs, vulnerabilities, security hotspots, duplication | `sonar-project.properties` |
+
+### GitHub Actions
+
+`.github/workflows/ci.yml` runs on every pull request (opened, updated or reopened)
+and on every push to `main`:
+
+| Step | Command | Fails the build when |
+|---|---|---|
+| 1. Checkout | `actions/checkout@v4` with `fetch-depth: 0` | (full history, so SonarQube can tell new code from old) |
+| 2. Install | `astral-sh/setup-uv@v5`, then `uv sync --frozen --dev` | `uv.lock` does not match `pyproject.toml` |
+| 3. Lint | `uv run ruff check .` | any Ruff rule is violated |
+| 4. Test | `uv run pytest --cov=final_project_mlops --cov-report=xml` | any test fails |
+| 5. Analyse | `SonarSource/sonarqube-scan-action@v6` (reads `coverage.xml`) | the SonarQube Cloud quality gate fails |
+
+No API keys are needed in CI: there is no `.env`, so Arize is off, the Groq tests
+are skipped and Celery runs eagerly. The only secret is `SONAR_TOKEN`.
+
+### SonarQube Cloud
+
+The scan sends the code and `coverage.xml` to SonarQube Cloud, which reports the
+quality gate on the pull request. For this project the gate has, for example,
+required at least 80% coverage on new code and an A security rating on new code.
+
+`sonar-project.properties`:
+
+```properties
+sonar.projectKey=hikaru-izumitani_final-project-MLOps
+sonar.organization=hikaru-izumitani
+sonar.sources=src
+sonar.tests=tests
+sonar.python.coverage.reportPaths=coverage.xml
+```
+
+To run the analysis in your own fork:
+
+1. Sign in to [SonarQube Cloud](https://sonarcloud.io) with GitHub and import the
+   repository. Put your own organization and project key in
+   `sonar-project.properties`.
+2. In the project, choose GitHub Actions as the analysis method. It shows the
+   `SONAR_TOKEN` value to use.
+3. In GitHub: repository **Settings → Secrets and variables → Actions → New
+   repository secret**, name `SONAR_TOKEN`, value: the token.
+4. Turn **Automatic Analysis** off for the project. CI-based analysis and Automatic
+   Analysis cannot both run; with both on, the scan step fails with
+   "You are running CI analysis while Automatic Analysis is enabled".
+
+Without `SONAR_TOKEN`, steps 1–4 (install, lint, tests) still run; only the
+SonarQube step fails.
+
+## References
+
+### uv
 https://docs.astral.sh/uv/#installation
 
 
@@ -135,31 +437,31 @@ uv add --dev ruff
 uv add --dev pytest
 uv add --dev pytest-cov
 
-## ruff
+### ruff
 uv run ruff check . --fix
 
-## uv yaml
+### uv yaml
 https://docs.astral.sh/uv/guides/integration/github/#publishing-to-pypi
 
-## Generate MLflow Model
+### Generate MLflow Model
 https://mlflow.org/docs/latest/ml/getting-started/running-notebooks/
 
-## fastapi
+### fastapi
 https://fastapi.tiangolo.com/#installation
 
-## pytest
+### pytest
 https://docs.pytest.org/en/stable/
 
-## sonarqube
+### sonarqube
 https://github.com/marketplace/actions/official-sonarqube-scan
 
 
-## SQLAlchemy
+### SQLAlchemy
 https://docs.sqlalchemy.org/en/21/index.html
 
 https://docs.sqlalchemy.org/en/21/orm/quickstart.html
 
-## SBA datasets
+### SBA datasets
 Dataset (used for training): https://www.kaggle.com/datasets/mirbektoktogaraev/should-this-loan-be-approved-or-denied
 
 Example notebook: https://www.kaggle.com/code/larsen0966/should-this-loan-be-approved-or-denied
