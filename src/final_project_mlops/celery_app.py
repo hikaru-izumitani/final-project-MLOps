@@ -41,6 +41,12 @@ logger = logging.getLogger(__name__)
 
 EAGER = os.getenv("TASKS_EAGER", "false").lower() in {"1", "true", "yes"}
 REDIS_URL = "redis://localhost:6379/0"
+if EAGER:
+    # Celery itself reads CELERY_BROKER_URL / CELERY_RESULT_BACKEND from the environment,
+    # and they win over the configuration below. Remove them so eager mode (tests,
+    # quick local runs) never touches Redis, even when .env sets them.
+    for name in ("CELERY_BROKER_URL", "CELERY_RESULT_BACKEND"):
+        os.environ.pop(name, None)
 
 celery_app = Celery("final_project_mlops", include=["final_project_mlops.adapters.tasks"])
 celery_app.conf.update(

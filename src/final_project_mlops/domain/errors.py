@@ -35,3 +35,20 @@ class TaskQueueUnavailable(Exception):
 
 class TaskFailed(Exception):
     """A background task failed for a reason that is not a domain error (HTTP 500)."""
+
+
+# LLM explanation (GET /predictions/{id}/explainer) ---------------------------------
+class PredictionNotReady(Exception):
+    """SHAP values or the embedding are still being computed (HTTP 409)."""
+
+
+class NarratorUnavailable(Exception):
+    """No LLM is configured, e.g. GROQ_API_KEY is not set (HTTP 503)."""
+
+
+class NarratorTimeout(Exception):
+    """The LLM did not answer within the time limit (HTTP 504)."""
+
+
+class NarratorFailed(Exception):
+    """The LLM call failed or returned output that could not be verified (HTTP 502)."""

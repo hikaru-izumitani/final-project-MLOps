@@ -73,34 +73,20 @@ class SqlPredictionRepository:
 
     def get(self, prediction_id: str) -> Prediction | None:
         row = self.session.get(PredictionSQL, prediction_id)
-        if row is None:
-            return None
-        return Prediction(                                      # row -> dataclass
-            id=row.id,
-            model=Model(
-                id=row.model.id,
-                name=row.model.model_name,
-                version=row.model.model_version,
-                type=row.model.model_type,
-                threshold=row.threshold,
-                updated=_as_utc(row.model.updated),
-                created=_as_utc(row.model.created),
-            ),
-            features=row.features,
-            score=row.score,
-            threshold=row.threshold,
-            label_str=row.label_str,
-            label_numeric=row.label_numeric,
-            actual_str=row.actual_str,
-            actual_numeric=row.actual_numeric,
-            shap_values=[Shap(id=s.id, label=s.label, shap_values=s.shap_values) for s in row.shaps],
-            embedding_values=(
-                Embedding(id=row.embedding.id, embeddings=row.embedding.embedding)
-                if row.embedding is not None else None
-            ),
-            updated=_as_utc(row.updated),
-            created=_as_utc(row.created),
-        )
+        return None if row is None else _to_domain(row)
+
+    def with_embeddings(self, model_name: str, model_version: str, exclude_id: str) -> list[Prediction]:
+        """Candidates for nearest neighbours: same model version, embedding stored.
+        Filtered in SQL so other models' predictions are never loaded. (At scale this
+        becomes a vector index, e.g. pgvector; for this project a scan is enough.)"""
+        rows = self.session.scalars(
+            select(PredictionSQL)
+            .join(ModelSQL, PredictionSQL.model_id == ModelSQL.id)
+            .join(EmbeddingSQL, EmbeddingSQL.prediction_id == PredictionSQL.id)
+            .where(ModelSQL.model_name == model_name, ModelSQL.model_version == model_version,
+                   PredictionSQL.id != exclude_id)
+        ).all()
+        return [_to_domain(row) for row in rows]
 
     def add_shap(self, prediction: Prediction) -> bool:
         """Insert only the SHAP rows (never rewrites the prediction), so a concurrent
@@ -168,3 +154,32 @@ class SqlPredictionRepository:
         )
         self.session.add(row)
         return row
+
+
+def _to_domain(row: PredictionSQL) -> Prediction:                     # row -> dataclass
+    return Prediction(
+        id=row.id,
+        model=Model(
+            id=row.model.id,
+            name=row.model.model_name,
+            version=row.model.model_version,
+            type=row.model.model_type,
+            threshold=row.threshold,
+            updated=_as_utc(row.model.updated),
+            created=_as_utc(row.model.created),
+        ),
+        features=row.features,
+        score=row.score,
+        threshold=row.threshold,
+        label_str=row.label_str,
+        label_numeric=row.label_numeric,
+        actual_str=row.actual_str,
+        actual_numeric=row.actual_numeric,
+        shap_values=[Shap(id=s.id, label=s.label, shap_values=s.shap_values) for s in row.shaps],
+        embedding_values=(
+            Embedding(id=row.embedding.id, embeddings=row.embedding.embedding)
+            if row.embedding is not None else None
+        ),
+        updated=_as_utc(row.updated),
+        created=_as_utc(row.created),
+    )

@@ -12,6 +12,11 @@ folder (real environment variables win; see .env.example):
     ARIZE_QUEUE_PATH      default arize_queue.jsonl: records Arize did not accept
     BLOCK_TIMEOUT_SECONDS default 30: how long ?block=true waits for SHAP and UMAP
     CELERY_BROKER_URL, CELERY_RESULT_BACKEND, TASKS_EAGER: see celery_app.py
+    LLM_PROVIDER          groq (default) | openai | gemini | openrouter
+    GROQ_API_KEY          (or OPENAI_API_KEY / ...) the explainer answers 503 without it
+    LLM_MODEL             default openai/gpt-oss-120b for groq
+    LLM_TIMEOUT_SECONDS   default 20
+    NEAREST_K             default 3: nearest predictions compared in the explanation
 Per-model settings (type, threshold, labels, explainer, UMAP, Arize deployment)
 come from config.MODELS.
 """
@@ -34,14 +39,17 @@ from final_project_mlops.adapters.db.repository import (
     SqlPredictionRepository,
     make_session_factory,
 )
+from final_project_mlops.adapters.llm_gateway import PROVIDERS, build_narrator
 from final_project_mlops.adapters.mlflow_gateway import MlflowGateway
 from final_project_mlops.config import MODELS
-from final_project_mlops.domain.ports import PredictionMonitor, TaskQueue
+from final_project_mlops.domain.ports import Narrator, PredictionMonitor, TaskQueue
 from final_project_mlops.domain.services import (
     EmbeddingService,
     EnrichmentService,
     ExplainerService,
+    NeighborService,
     PredictionService,
+    SummaryService,
 )
 
 load_dotenv()          # .env next to pyproject.toml; never overrides real env variables
@@ -91,6 +99,18 @@ def monitoring_status() -> dict[str, Any]:
 
 
 @lru_cache
+def get_narrator() -> Narrator:
+    """GroqNarrator if an API key is set, otherwise NoNarrator (friendly 503)."""
+    provider = os.getenv("LLM_PROVIDER", "groq").lower()
+    key_name = PROVIDERS.get(provider, {}).get("key", "")
+    narrator = build_narrator(provider, os.getenv(key_name) if key_name else None,
+                              model=os.getenv("LLM_MODEL") or None,
+                              timeout=float(os.getenv("LLM_TIMEOUT_SECONDS", "20")))
+    logger.info("LLM explanations: %s", getattr(narrator, "model", None) or getattr(narrator, "reason", ""))
+    return narrator
+
+
+@lru_cache
 def get_task_queue() -> TaskQueue:
     return CeleryTaskQueue()
 
@@ -99,14 +119,21 @@ def get_controller() -> Iterator[PredictionController]:
     """API side. One DB session per request, closed when the response is sent."""
     session = get_session_factory()()
     try:
+        repository = SqlPredictionRepository(session)
         service = PredictionService(
             registry=get_registry(),
-            repository=SqlPredictionRepository(session),
+            repository=repository,
             tasks=get_task_queue(),
             monitor=get_monitor(),
             wait_timeout=float(os.getenv("BLOCK_TIMEOUT_SECONDS", "30")),
         )
-        yield PredictionController(service)
+        summaries = SummaryService(
+            registry=get_registry(),
+            repository=repository,
+            neighbors=NeighborService(k=int(os.getenv("NEAREST_K", "3"))),
+            narrator=get_narrator(),
+        )
+        yield PredictionController(service, summaries)
     finally:
         session.close()
 

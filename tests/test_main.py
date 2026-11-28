@@ -27,7 +27,9 @@ from final_project_mlops.domain.services import (
     EmbeddingService,
     EnrichmentService,
     ExplainerService,
+    NeighborService,
     PredictionService,
+    SummaryService,
 )
 from final_project_mlops.main import app
 
@@ -81,6 +83,31 @@ class FakeEmbedder:
         return self.values
 
 
+class FakeNarrator:
+    """Writes its text from the grounded context, like a well-behaved LLM would."""
+
+    def __init__(self, error=None, delay=0.0):
+        self.error, self.delay, self.contexts = error, delay, []
+
+    async def narrate(self, context):
+        import asyncio
+
+        from final_project_mlops.domain.models import Narration
+
+        self.contexts.append(context)
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.error:
+            raise self.error
+        p = context["prediction"]
+        return Narration(
+            summary=f"The model predicts {p['label']} with a {p['probability_of_charged_off']} "
+                    f"probability of charged_off.",
+            differences=[f"{n['name']} differs by {n['probability_difference_points']} points."
+                         for n in context["neighbors"]],
+            model="fake:narrator")
+
+
 @pytest.fixture
 def client_with(monkeypatch):
     """client_with(registry, ...) -> TestClient. The API side (controller) and the
@@ -88,8 +115,9 @@ def client_with(monkeypatch):
     same fakes and the same in-memory database."""
     factory = make_session_factory("sqlite://")
 
-    def build(registry, explainer=None, embedder=None, monitor=None):
+    def build(registry, explainer=None, embedder=None, monitor=None, narrator=None):
         monitor = monitor or NoMonitoring()
+        narrator = narrator or FakeNarrator()
 
         @contextmanager
         def worker_service():
@@ -104,9 +132,10 @@ def client_with(monkeypatch):
         def controller():
             session = factory()
             try:
-                service = PredictionService(registry, SqlPredictionRepository(session),
-                                            CeleryTaskQueue(), monitor)
-                yield PredictionController(service)
+                repository = SqlPredictionRepository(session)
+                service = PredictionService(registry, repository, CeleryTaskQueue(), monitor)
+                summaries = SummaryService(registry, repository, NeighborService(k=3), narrator)
+                yield PredictionController(service, summaries)
             finally:
                 session.close()
 
@@ -436,3 +465,104 @@ def test_queue_down_is_503(client_with, monkeypatch):
     response = client_with(FakeRegistry()).post(URL, json={"features": EXAMPLE_FEATURES})
     assert response.status_code == 503
     assert "could not be queued" in response.json()["error"]
+
+
+
+# ---------- LLM explanation: GET /predictions/{id}/explainer ----------
+def test_explainer_adds_summary_neighbors_and_differences(client_with):
+    client = client_with(FakeRegistry(score=0.62))
+    first = client.post(URL, json={"features": EXAMPLE_FEATURES}).json()
+    client.post(URL, json={"features": {**EXAMPLE_FEATURES, "no_emp": 9.0}})
+
+    response = client.get(f"/predictions/{first['id']}/explainer")
+    assert response.status_code == 200
+    body = response.json()
+    # the same prediction response as GET /predictions/{id} ...
+    stored = client.get(f"/predictions/{first['id']}").json()
+    assert {k: body[k] for k in stored} == stored
+    # ... plus the explanation
+    assert body["summary"] == "The model predicts charged_off with a 62.0% probability of charged_off."
+    [neighbor] = body["nearest_predictions"]
+    assert neighbor["rank"] == 1 and neighbor["distance"] == 0.0          # fake embedder: same point
+    assert neighbor["feature_differences"]["no_emp"] == {"this": 4.0, "neighbor": 9.0}
+    assert body["differences"] == ["Neighbor 1 differs by +0.0 points."]
+    assert "Euclidean distance" in body["comparison"]
+    assert body["llm_model"] == "fake:narrator" and "not a credit decision" in body["disclaimer"]
+
+
+def test_explainer_without_neighbors_says_so(client_with):
+    client = client_with(FakeRegistry())
+    created = client.post(URL, json={"features": EXAMPLE_FEATURES}).json()
+    body = client.get(f"/predictions/{created['id']}/explainer").json()
+    assert body["nearest_predictions"] == [] and body["differences"] == []
+    assert body["comparison"] == "No relevant predictions were found for comparison."
+
+
+def test_explainer_unknown_prediction_is_404(client_with):
+    response = client_with(FakeRegistry()).get("/predictions/nope/explainer")
+    assert response.status_code == 404
+
+
+def test_explainer_before_tasks_finished_is_409(client_with):
+    from final_project_mlops.domain.models import Prediction
+
+    client = client_with(FakeRegistry())
+    pending = Prediction(model=SBA, features=dict(EXAMPLE_FEATURES))
+    pending.apply_score(0.4)
+    with client_with.factory() as session:                                 # stored, not enriched yet
+        SqlPredictionRepository(session).save(pending)
+    response = client.get(f"/predictions/{pending.id}/explainer")
+    assert response.status_code == 409
+    assert "still being processed" in response.json()["error"]
+
+
+@pytest.mark.parametrize("error, status", [
+    ("NarratorTimeout", 504), ("NarratorFailed", 502), ("NarratorUnavailable", 503),
+])
+def test_llm_failures_are_friendly_errors(client_with, error, status):
+    from final_project_mlops.domain import errors
+
+    exc = getattr(errors, error)(f"friendly message for {error}")
+    client = client_with(FakeRegistry(), narrator=FakeNarrator(error=exc))
+    created = client.post(URL, json={"features": EXAMPLE_FEATURES}).json()
+    response = client.get(f"/predictions/{created['id']}/explainer")
+    assert response.status_code == status
+    assert response.json() == {"error": f"friendly message for {error}"}
+
+
+def test_explanations_are_served_concurrently(client_with):
+    """Two requests that each wait 0.5 s for the LLM finish in well under 1 s together:
+    the endpoint is async, so waiting does not block other requests."""
+    import asyncio
+    import time
+
+    import httpx
+
+    client = client_with(FakeRegistry(), narrator=FakeNarrator(delay=0.5))
+    ids = [client.post(URL, json={"features": EXAMPLE_FEATURES}).json()["id"] for _ in range(2)]
+
+    async def both():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            started = time.perf_counter()
+            responses = await asyncio.gather(*(http.get(f"/predictions/{i}/explainer") for i in ids))
+            return responses, time.perf_counter() - started
+
+    responses, seconds = asyncio.run(both())
+    assert [r.status_code for r in responses] == [200, 200]
+    assert seconds < 0.9
+
+
+def test_explainer_reports_copies_instead_of_comparing_them(client_with):
+    """What happened live: copies of the example loan filled all neighbour slots."""
+    client = client_with(FakeRegistry())
+    first, *copies = [client.post(URL, json={"features": EXAMPLE_FEATURES}).json() for _ in range(3)]
+    client.post(f"/predictions/{copies[0]['id']}/actual", json={"actual": "charged_off"})
+    different = client.post(URL, json={"features": {**EXAMPLE_FEATURES, "urban_rural": 2.0}}).json()
+
+    body = client.get(f"/predictions/{first['id']}/explainer").json()
+    assert [n["prediction_id"] for n in body["nearest_predictions"]] == [different["id"]]
+    assert body["nearest_predictions"][0]["feature_differences"] == {"urban_rural": {"this": 1.0, "neighbor": 2.0}}
+    assert body["identical_inputs"] == {"count": 2, "known_outcomes": {"charged_off": 1}}
+    assert "2 other stored prediction(s) have exactly the same inputs (known outcomes: 1 charged_off)" \
+        in body["comparison"]

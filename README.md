@@ -100,6 +100,30 @@ Settings (`.env`): `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` (default
 `TASKS_EAGER=true` to run the tasks inside the API without Redis or a worker
 (the test suite and CI run this way).
 
+## LLM explanation (Groq)
+
+`GET /predictions/{id}/explainer` returns the stored prediction plus `summary`,
+`nearest_predictions`, `differences`, `comparison` and a fixed `disclaimer`.
+Set `GROQ_API_KEY` in `.env` (without it the endpoint answers `503`).
+
+Design: **code computes, the LLM explains.**
+- Nearest predictions: Euclidean distance between UMAP coordinates of the **same
+  model version** (UMAP preserves neighbourhoods by distance; cosine similarity is
+  returned for reference only). Score and feature differences are computed by code.
+- The LLM (Groq `openai/gpt-oss-120b`, JSON mode, `reasoning_effort=low`) receives
+  only that pre-formatted data. Every number, feature name and "Neighbor N" in its
+  answer is checked against the data: an unverifiable summary is regenerated once
+  and then rejected (`502`); unverifiable bullets are replaced by code-written ones.
+- No free text from users reaches the prompt (features are numbers), the label comes
+  from the model, and the LLM is told not to approve or deny.
+- Errors: `404` unknown id, `409` SHAP/embedding still running, `502` LLM failed or
+  unverifiable, `503` not configured, `504` timeout (`LLM_TIMEOUT_SECONDS`).
+- The endpoint is `async`: requests waiting for the LLM do not block others.
+
+```bash
+GROQ_LIVE_API_KEY=$GROQ_API_KEY uv run pytest tests/test_groq_live.py -v -s   # real Groq call
+```
+
 ## uv
 https://docs.astral.sh/uv/#installation
 

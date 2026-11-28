@@ -306,3 +306,19 @@ def test_connection_problem_detection():
     assert celery_gateway.is_connection_problem(ConnectionRefusedError())        # an OSError
     assert not celery_gateway.is_connection_problem(RuntimeError("other"))
     assert not celery_gateway.is_connection_problem(None)
+
+
+def test_eager_mode_ignores_redis_settings_from_the_environment():
+    """Celery reads CELERY_BROKER_URL / CELERY_RESULT_BACKEND itself, over the config.
+    A .env that sets them must not make eager mode (and so the tests) use Redis."""
+    import os
+    import subprocess
+    import sys
+
+    env = {**os.environ, "TASKS_EAGER": "true",
+           "CELERY_BROKER_URL": "redis://localhost:1/0", "CELERY_RESULT_BACKEND": "redis://localhost:1/0"}
+    script = ("from final_project_mlops.celery_app import celery_app as a; "
+              "print(a.conf.broker_url, a.conf.result_backend)")
+    out = subprocess.run([sys.executable, "-c", script],
+                         env=env, capture_output=True, text=True, check=True).stdout.split()
+    assert out == ["memory://", "cache+memory://"]

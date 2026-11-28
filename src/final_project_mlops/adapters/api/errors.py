@@ -14,7 +14,11 @@ from final_project_mlops.domain.errors import (
     InvalidActual,
     InvalidFeatures,
     ModelNotFound,
+    NarratorFailed,
+    NarratorTimeout,
+    NarratorUnavailable,
     PredictionNotFound,
+    PredictionNotReady,
     RegistryUnavailable,
     TaskFailed,
     TaskQueueUnavailable,
@@ -32,6 +36,10 @@ STATUS_BY_ERROR: dict[type[Exception], int] = {
     EmbeddingFailed: 500,
     TaskFailed: 500,
     TaskQueueUnavailable: 503,
+    PredictionNotReady: 409,
+    NarratorUnavailable: 503,
+    NarratorTimeout: 504,
+    NarratorFailed: 502,
 }
 
 

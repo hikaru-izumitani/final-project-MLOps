@@ -141,3 +141,57 @@ class PredictionJob:
     prediction: Prediction
     tasks: dict[str, str] = field(default_factory=dict)   # "explanation" / "embedding" / "monitoring" -> task id
     complete: bool = False
+
+
+# LLM explanation ------------------------------------------------------------------
+@dataclass
+class Neighbor:
+    """One stored prediction close to the explained one in the model's UMAP space.
+
+    Everything here is computed by code, not by the LLM: the LLM only puts it into words.
+    distance: Euclidean distance between the UMAP coordinates (smaller = more similar;
+        UMAP preserves neighbourhoods by distance). cosine_similarity is for reference.
+    score_difference: neighbour score minus this prediction's score.
+    feature_differences: feature -> {"this": value, "neighbor": value}, only features
+        whose values differ, most influential first (by |SHAP| of this prediction).
+    """
+
+    prediction_id: str
+    rank: int
+    distance: float
+    cosine_similarity: float | None
+    score: float | None
+    label: str | float | None
+    actual: str | float | None = None
+    score_difference: float | None = None
+    feature_differences: dict[str, dict[str, float | None]] = field(default_factory=dict)
+    copies: int = 1                     # stored predictions with exactly these inputs
+
+
+@dataclass
+class IdenticalInputs:
+    """Stored predictions with exactly the same inputs as the explained one (e.g. a
+    resubmitted application). They are not neighbours, since they hold no new
+    information about the model, but their known outcomes are: the same inputs got the
+    same score, so a known default among them matters to an analyst."""
+
+    count: int = 0
+    known_outcomes: dict[str, int] = field(default_factory=dict)   # actual -> how many
+
+
+@dataclass
+class Narration:
+    """What the LLM wrote, after validation."""
+
+    summary: str
+    differences: list[str] = field(default_factory=list)
+    model: str | None = None            # e.g. "groq:openai/gpt-oss-120b"
+
+
+@dataclass
+class Explanation:
+    prediction: Prediction
+    narration: Narration
+    nearest: list[Neighbor] = field(default_factory=list)
+    identical: IdenticalInputs = field(default_factory=IdenticalInputs)
+    comparison: str = ""                # what was compared, or that nothing was found

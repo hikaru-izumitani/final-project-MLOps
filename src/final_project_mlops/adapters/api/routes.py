@@ -9,6 +9,7 @@ from final_project_mlops.adapters.api.controller import PredictionController
 from final_project_mlops.adapters.api.schemas import (
     ActualRequest,
     ErrorResponse,
+    ExplanationResponse,
     PredictionRequest,
     PredictionResponse,
     TaskStatusResponse,
@@ -53,6 +54,19 @@ def create_prediction(
 )
 def get_prediction(prediction_id: str, controller: Controller) -> PredictionResponse:
     return controller.get(prediction_id)
+
+
+@router.get(
+    "/predictions/{prediction_id}/explainer",
+    response_model=ExplanationResponse,
+    responses={404: {"model": ErrorResponse}, 409: {"model": ErrorResponse},
+               502: {"model": ErrorResponse}, 503: {"model": ErrorResponse},
+               504: {"model": ErrorResponse}},
+)
+async def get_explanation(prediction_id: str, controller: Controller) -> ExplanationResponse:
+    """The stored prediction plus an LLM summary, its nearest stored predictions and
+    how they differ. Waits for the LLM (async: other requests are served meanwhile)."""
+    return await controller.explain(prediction_id)
 
 
 @router.post(

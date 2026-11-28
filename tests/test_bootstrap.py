@@ -125,3 +125,46 @@ def test_block_timeout_is_configurable(monkeypatch):
         generator.close()
     finally:
         bootstrap.get_session_factory.cache_clear()
+
+
+
+# ---------- LLM ----------
+@pytest.fixture
+def fresh_narrator():
+    bootstrap.get_narrator.cache_clear()
+    yield
+    bootstrap.get_narrator.cache_clear()
+
+
+def test_narrator_from_environment(monkeypatch, fresh_narrator):
+    from final_project_mlops.adapters.llm_gateway import GroqNarrator
+
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "9")
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    narrator = bootstrap.get_narrator()
+    assert isinstance(narrator, GroqNarrator)
+    assert (narrator.model, narrator.timeout) == ("openai/gpt-oss-120b", 9.0)
+
+
+def test_narrator_without_key_is_friendly(monkeypatch, fresh_narrator):
+    from final_project_mlops.adapters.llm_gateway import NoNarrator
+
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    assert isinstance(bootstrap.get_narrator(), NoNarrator)
+
+
+def test_controller_has_the_summary_service(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "sqlite://")
+    monkeypatch.setenv("NEAREST_K", "5")
+    bootstrap.get_session_factory.cache_clear()
+    try:
+        generator = bootstrap.get_controller()
+        controller = next(generator)
+        assert controller.summaries.neighbors.k == 5
+        assert controller.summaries.repository is controller.service.repository
+        generator.close()
+    finally:
+        bootstrap.get_session_factory.cache_clear()

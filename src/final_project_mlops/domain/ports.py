@@ -4,9 +4,9 @@ Gateways implement these (no inheritance needed); bootstrap.py plugs them in.
 """
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Any, Protocol
 
-from final_project_mlops.domain.models import Model, Prediction, TaskStatus
+from final_project_mlops.domain.models import Model, Narration, Prediction, TaskStatus
 
 
 class ModelRegistry(Protocol):
@@ -57,6 +57,11 @@ class PredictionRepository(Protocol):
         """Store actual_str / actual_numeric only."""
         ...
 
+    def with_embeddings(self, model_name: str, model_version: str, exclude_id: str) -> list[Prediction]:
+        """Stored predictions of this model version that have an embedding (the
+        candidates for nearest neighbours), without the one being explained."""
+        ...
+
 
 class PredictionMonitor(Protocol):
     """Model monitoring (Arize). Best effort: implementations never raise, because a
@@ -83,3 +88,13 @@ class TaskQueue(Protocol):
         ...
 
     def status(self, task_id: str) -> TaskStatus: ...
+
+
+class Narrator(Protocol):
+    """LLM that turns already computed facts into readable text (Groq).
+
+    Receives only the grounded context built by SummaryService (numbers, feature
+    names, SHAP values): no free text from users. Raises NarratorUnavailable,
+    NarratorTimeout or NarratorFailed."""
+
+    async def narrate(self, context: dict[str, Any]) -> Narration: ...
