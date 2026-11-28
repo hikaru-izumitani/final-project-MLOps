@@ -106,6 +106,9 @@ def clean(raw: pd.DataFrame) -> pd.DataFrame:
 
     out = out.dropna(subset=[YEAR])
     out[YEAR] = out[YEAR].astype(int)
+    # All features as float64: the MLflow signature then accepts missing values and
+    # JSON numbers like 3.0 at inference time (an integer column would reject them).
+    out[FEATURES] = out[FEATURES].astype("float64")
     return out[[*FEATURES, TARGET, YEAR]]
 
 

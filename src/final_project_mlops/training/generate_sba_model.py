@@ -58,7 +58,7 @@ class SHAPModel(PythonModel):
         with open(context.artifacts["model"], "rb") as fin:
             self.model = pickle.load(fin)
 
-    def predict(self, context, model_input, params=None):
+    def predict(self, context, model_input: pd.DataFrame, params=None) -> pd.DataFrame:
         # SHAP values for the 'default' class, one column per feature
         return shap_frame(self.model, model_input)
 
@@ -71,7 +71,7 @@ class EmbeddingModel(PythonModel):
         # Warm up here so the first real request does not time out.
         self.model.transform(self.scaler.transform(np.zeros((1, len(FEATURES)))))
 
-    def predict(self, context, model_input, params=None):
+    def predict(self, context, model_input: pd.DataFrame, params=None) -> pd.DataFrame:
         x = self.scaler.transform(model_input[FEATURES].fillna(0).to_numpy())
         return pd.DataFrame(self.model.transform(x), columns=["x", "y", "z"])
 
@@ -134,6 +134,8 @@ def main() -> None:
             min_dist=UMAP_MIN_DIST,
             n_components=UMAP_N_COMPONENTS,
             random_state=42,
+            n_jobs=1,                    # a fixed random_state already forces one thread
+            compatibility_layout=True,   # keep the 0.5.x layout explicitly
         )
         reducer.fit(scaler.transform(sample.to_numpy()))
 

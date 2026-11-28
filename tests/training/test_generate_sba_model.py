@@ -163,3 +163,54 @@ def test_leakage_columns_do_not_change_features(col):
     altered = raw.copy()
     altered[col] = 999 if col == "Term" else "$99,999.00 "
     pd.testing.assert_frame_equal(clean(raw), clean(altered))
+
+
+# ---------- end-to-end: both training scripts against a throwaway MLflow store ----------
+@pytest.fixture
+def mlflow_sandbox(tmp_path, monkeypatch):
+    """Local sqlite MLflow store and a synthetic SBAnational.csv in a temp folder.
+
+    No MLflow server and no real data are needed, so this also runs in CI.
+    """
+    import final_project_mlops.training.generate_sba_model as gen
+    import final_project_mlops.training.select_sba_model as sel
+
+    monkeypatch.chdir(tmp_path)                       # artifacts go to tmp_path/mlruns
+    (tmp_path / "data").mkdir()
+    raw_rows(6000).to_csv(tmp_path / "data" / "SBAnational.csv", index=False)
+
+    uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
+    monkeypatch.setattr(sel, "TRACKING_URI", uri)
+    monkeypatch.setattr(gen, "TRACKING_URI", uri)     # gen imported its own copy
+    monkeypatch.setattr(gen, "UMAP_SAMPLE_SIZE", 500)
+    monkeypatch.setattr(gen, "SHAP_BACKGROUND_SIZE", 50)
+    return sel, gen, uri
+
+
+def test_training_pipeline_registers_three_models(mlflow_sandbox, capsys):
+    import mlflow
+
+    sel, gen, uri = mlflow_sandbox
+    sel.main()
+    gen.main()
+
+    mlflow.set_tracking_uri(uri)
+    replay = pd.read_csv("data/sba_replay.csv")
+    x = replay[FEATURES].head(3)
+
+    proba = mlflow.pyfunc.load_model("models:/sba-default/1").predict(x)
+    assert proba.shape == (3, 2)                      # column 1 = P(default)
+
+    shap_values = mlflow.pyfunc.load_model("models:/sba-default-explainer/1").predict(x)
+    assert list(shap_values.columns) == FEATURES
+
+    coords = mlflow.pyfunc.load_model("models:/sba-default-umap/1").predict(x)
+    assert list(coords.columns) == ["x", "y", "z"]
+
+    selected = mlflow.search_runs(experiment_names=["sba-default-selection"],
+                                  filter_string="tags.selected = 'true'")
+    assert len(selected) == 1                         # exactly one winner is tagged
+
+    out = capsys.readouterr().out
+    assert "BEST:" in out
+    assert '"explainer_path": "sba-default-explainer/1"' in out
