@@ -14,6 +14,8 @@ from final_project_mlops.adapters.api.schemas import (
     PredictionResponse,
     TaskStatusResponse,
 )
+
+from typing import Any
 from final_project_mlops.bootstrap import get_controller
 
 router = APIRouter()
@@ -25,10 +27,13 @@ Controller = Annotated[PredictionController, Depends(get_controller)]
     response_model=PredictionResponse,
     status_code=status.HTTP_201_CREATED,
     responses={
-        202: {"model": PredictionResponse, "description": "Stored; SHAP and embedding still running"},
-        404: {"model": ErrorResponse}, 422: {"model": ErrorResponse},
-        500: {"model": ErrorResponse}, 503: {"model": ErrorResponse},
-    },
+        202: {"model": PredictionResponse,
+              "description": "Stored; SHAP and embedding still running"},
+        404: {"model": ErrorResponse},
+        422: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    }
 )
 def create_prediction(
     model_name: str,

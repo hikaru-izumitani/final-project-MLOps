@@ -8,6 +8,7 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "arize[ml-stream]>=8.0.0b0",
+    "celery-types>=0.26.0",
     "celery[redis]>=5.7.0",
     "fastapi[standard]>=0.163.2",
     "gevent>=26.9.0",

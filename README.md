@@ -254,7 +254,38 @@ uv run fastapi dev src/final_project_mlops/main.py
 - Without Redis, set `TASKS_EAGER=true` in `.env`: the tasks then run inside the
   API process and the worker is not needed.
 
-### 3. Try it in Swagger UI
+### 3. Debug in an IDE
+
+Swagger UI is only a browser sending HTTP, so breakpoints hit when you Execute a
+request, as long as the debugger is attached to the process that serves it.
+
+Do not debug `fastapi dev`. It starts a reloader parent and a child, and the
+debugger usually attaches to the parent, so breakpoints in the request never fire.
+Run without reload instead. From a terminal, in the project folder:
+
+```bash
+uv run fastapi run src/final_project_mlops/main.py --host 127.0.0.1 --port 8000
+```
+
+`run` by itself is not a command. In PyCharm it is only the parameter field:
+interpreter `.venv`, working directory the project folder, module name `fastapi`,
+parameters `run src/final_project_mlops/main.py --host 127.0.0.1 --port 8000`.
+Debug that configuration, then open **http://127.0.0.1:8000/docs** and Execute.
+VS Code or Cursor can launch the same `uv run fastapi run ...` command under the
+debugger.
+
+Start the other services first, the same way as in [Start the services](#2-start-the-services):
+
+- **MLflow** has to be up, with the models registered, to step through a prediction.
+  Without it the API still starts (`warm_up` marks the models `skipped`) and
+  `/docs` opens, but `POST /predict` answers `503`.
+- **Redis and the Celery worker** have to be up to step through queueing and to
+  run SHAP and UMAP in the background. The API debugger stops only in the request
+  process (through `enqueue_enrichment`). To stop inside `EnrichmentService`,
+  either debug the worker process itself, or set `TASKS_EAGER=true` in `.env` so
+  the tasks run in the API process and the worker is not needed.
+
+### 4. Try it in Swagger UI
 
 Open **http://127.0.0.1:8000/docs**. For each endpoint: open it, click
 **Try it out**, fill in the fields, then **Execute**.
@@ -289,7 +320,7 @@ curl -s http://127.0.0.1:8000/tasks/<prediction_id>-explanation
 curl -s http://127.0.0.1:8000/predictions/<prediction_id>/explainer
 ```
 
-### 4. Endpoints
+### 5. Endpoints
 
 | Method and path | Returns |
 |---|---|
@@ -305,7 +336,7 @@ SHAP or embedding still running, `422` wrong features or actual, `500` SHAP or U
 failed, `502` LLM failed or its answer could not be verified, `503` MLflow, Redis or
 the LLM not available, `504` LLM timeout.
 
-### 5. Background tasks (Celery + Redis)
+### 6. Background tasks (Celery + Redis)
 
 - Task ids are `<prediction_id>-explanation`, `-embedding` and `-monitoring`.
 - Transient errors (MLflow or the database unreachable) are retried 3 times with
@@ -319,7 +350,7 @@ the LLM not available, `504` LLM timeout.
 - Settings: `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` (default
   `redis://localhost:6379/0`), `BLOCK_TIMEOUT_SECONDS` (default 30), `TASKS_EAGER`.
 
-### 6. LLM explanation (Groq)
+### 7. LLM explanation (Groq)
 
 - **Nearest predictions:** Euclidean distance between UMAP coordinates of the **same
   model version** (UMAP preserves neighbourhoods by distance; cosine similarity is
@@ -337,7 +368,7 @@ the LLM not available, `504` LLM timeout.
 - Settings: `GROQ_API_KEY`, `LLM_MODEL` (default `openai/gpt-oss-120b`),
   `LLM_TIMEOUT_SECONDS` (default 20), `NEAREST_K` (default 3).
 
-### 7. Monitoring (Arize)
+### 8. Monitoring (Arize)
 
 Each completed prediction (features, label and score, SHAP values, UMAP embedding)
 and each recorded actual is sent to Arize without blocking the request. The
