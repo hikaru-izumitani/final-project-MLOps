@@ -239,7 +239,8 @@ background service). Start them in this order.
 uv run mlflow server --port 8080 --backend-store-uri sqlite:///mlruns.db
 
 # terminal 2: Celery worker (SHAP, UMAP and Arize upload)
-uv run celery -A final_project_mlops.celery_app worker --pool=threads --concurrency=4 -l info
+# --concurrency=1: see "Worker concurrency" under Background tasks
+uv run celery -A final_project_mlops.celery_app worker --pool=threads --concurrency=1 -l info
 
 # terminal 3: the API (http://127.0.0.1:8000)
 uv run fastapi dev src/final_project_mlops/main.py
@@ -347,6 +348,20 @@ the LLM not available, `504` LLM timeout.
   forking a process that has loaded UMAP (numba, OpenMP) is unsafe. On Linux,
   `prefork` works because the models are loaded in each child after forking.
 - If Redis is down, prediction requests answer `503` within a second.
+- **Worker concurrency: use `--concurrency=1` with the thread pool.** UMAP runs
+  numba code, and numba's default threading layer (`workqueue`) is not thread-safe.
+  With `--pool=threads --concurrency=4`, two embedding tasks can call UMAP at the
+  same time, and the whole worker process exits with:
+  `Numba workqueue threading layer is terminating: Concurrent access has been detected.`
+  The API keeps answering, but SHAP, UMAP and the Arize upload of predictions stop
+  (actuals still reach Arize, because the API sends them itself).
+- **Recovery after a crash:** restart the worker. Tasks it had received but not
+  finished are still in Redis (`acks_late`) and are delivered again; since every
+  task skips work that is already stored, nothing is computed or sent twice.
+- The tests do not catch this: they run the tasks eagerly, one at a time, in the
+  test process (`TASKS_EAGER=true`). Bugs that only appear when tasks run in
+  parallel need a real worker. A later fix is a lock around the UMAP call, which
+  would allow a higher concurrency again.
 - Settings: `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` (default
   `redis://localhost:6379/0`), `BLOCK_TIMEOUT_SECONDS` (default 30), `TASKS_EAGER`.
 
@@ -382,6 +397,21 @@ uv run python -m final_project_mlops.resend_arize
 ```
 
 Set `ARIZE_ENABLED=false` to switch monitoring off.
+
+**Replay for the drift demo.** `scripts/replay_arize.py` sends loans through the
+running API (MLflow, Redis, worker and API up, Arize enabled): first the
+predictions with `block=false`, then, after a pause, the actual outcomes. Send the
+two periods at different times, so Arize can compare them as separate windows:
+
+```bash
+uv run python scripts/replay_arize.py baseline --n 20 --wait 30   # quick check first
+uv run python scripts/replay_arize.py baseline --n 1000           # FY 2003-2004
+# about an hour later
+uv run python scripts/replay_arize.py replay --n 1500             # FY 2007-2009
+```
+
+The sent ids are saved in `data/replay_sent_<period>.csv`; `--actuals-only`
+resends only the actuals, e.g. if the worker was still busy when they were sent.
 
 ## Tests and CI
 
