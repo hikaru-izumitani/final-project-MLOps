@@ -240,10 +240,11 @@ uv run mlflow server --port 8080 --backend-store-uri sqlite:///mlruns.db
 
 # terminal 2: Celery worker (SHAP, UMAP and Arize upload)
 # --concurrency=1: see "Worker concurrency" under Background tasks
-uv run celery -A final_project_mlops.celery_app worker --pool=threads --concurrency=1 -l info
+# OMP_NUM_THREADS=1: see "Performance" below
+OMP_NUM_THREADS=1 uv run celery -A final_project_mlops.celery_app worker --pool=threads --concurrency=1 -l info
 
 # terminal 3: the API (http://127.0.0.1:8000)
-uv run fastapi dev src/final_project_mlops/main.py
+OMP_NUM_THREADS=1 uv run fastapi dev src/final_project_mlops/main.py
 ```
 
 - The worker is ready when it logs `ready.` and `worker warm-up sba-default:2 ok`.
@@ -254,6 +255,10 @@ uv run fastapi dev src/final_project_mlops/main.py
   `monitoring` shows whether Arize is on.
 - Without Redis, set `TASKS_EAGER=true` in `.env`: the tasks then run inside the
   API process and the worker is not needed.
+- Start the API and the worker with `OMP_NUM_THREADS=1`. Without it, every
+  one-row prediction starts an OpenMP thread per CPU core, and parallel requests
+  fight over the CPU (see [Performance](#9-performance)). It only changes speed,
+  not results.
 
 ### 3. Debug in an IDE
 
@@ -412,6 +417,44 @@ uv run python scripts/replay_arize.py replay --n 1500             # FY 2007-2009
 
 The sent ids are saved in `data/replay_sent_<period>.csv`; `--actuals-only`
 resends only the actuals, e.g. if the worker was still busy when they were sent.
+
+### 9. Performance
+
+Three scripts measure the running service (start the API and the worker with
+`ARIZE_ENABLED=false` so test traffic does not reach Arize):
+
+```bash
+uv run python scripts/latency_test.py        # latency + 10 parallel clients
+uv run python scripts/explainer_latency.py   # /explainer: neighbour search + LLM call
+uv run python scripts/profile_predict.py     # the scoring step alone (needs MLflow only)
+```
+
+Measured on a MacBook Air (medians, SQLite, `fastapi run --workers 4`, one worker thread):
+
+| | default | `OMP_NUM_THREADS=1` |
+|---|---|---|
+| sklearn `predict_proba`, one row | 2.1 ms | 0.3 ms |
+| `POST /predict`, `block=false` | 13.4 ms | 4.7 ms |
+| `POST /predict` × 10 parallel clients | 65 req/s | **392 req/s** |
+| `GET /predictions/{id}` × 10 parallel clients | 732 req/s | 1,374 req/s |
+
+How the bottleneck was found: predictions stayed at 50–65 req/s with 1 or 4 API
+processes and with PostgreSQL instead of SQLite (reads doubled, predictions did
+not move), so the database was ruled out. Profiling the scoring step showed that
+`HistGradientBoostingClassifier.predict_proba` spends ~1.7 ms of a 2.1 ms one-row
+call starting OpenMP threads (one per core); with several API processes these
+threads oversubscribe the CPU. `OMP_NUM_THREADS=1` removes that cost.
+
+Other measurements:
+
+- `GET /predictions/{id}/explainer`: ~1.9 s, of which ~1.3 s is the LLM call and
+  ~0.5 s the neighbour search over all stored predictions (grows with the data;
+  pgvector is the next step). The free Groq tier rate-limits after a few calls in
+  a row; the API answers with a clear error.
+- Per task in the worker: SHAP 2–10 ms, UMAP ~5 ms of computation, Arize upload
+  ~1 ms. UMAP's first call compiles with numba (seconds); this happens at warm-up.
+- Memory: API and worker ~720 MB each; the MLflow server ~2.7 GB across its
+  processes with default settings.
 
 ## Tests and CI
 
