@@ -100,7 +100,7 @@ def monitoring_status() -> dict[str, Any]:
 
 @lru_cache
 def get_narrator() -> Narrator:
-    """GroqNarrator if an API key is set, otherwise NoNarrator (friendly 503)."""
+    """LLMGateway if an API key is set, otherwise NoNarrator (friendly 503)."""
     provider = os.getenv("LLM_PROVIDER", "groq").lower()
     key_name = PROVIDERS.get(provider, {}).get("key", "")
     narrator = build_narrator(provider, os.getenv(key_name) if key_name else None,

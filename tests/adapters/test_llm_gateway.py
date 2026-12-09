@@ -1,4 +1,4 @@
-"""GroqNarrator with a fake AsyncOpenAI client: what is sent, and how every failure
+"""LLMGateway with a fake AsyncOpenAI client: what is sent, and how every failure
 becomes a friendly domain error. Real openai exception classes, no network."""
 import json
 from types import SimpleNamespace
@@ -9,7 +9,7 @@ import pytest
 
 from final_project_mlops.adapters.llm_gateway import (
     SYSTEM_PROMPT,
-    GroqNarrator,
+    LLMGateway,
     NoNarrator,
     build_narrator,
 )
@@ -53,7 +53,7 @@ GOOD = json.dumps({"summary": "The model predicts paid_in_full.", "differences":
 
 async def test_request_and_parsed_answer():
     client = FakeClient(reply(GOOD))
-    narration = await GroqNarrator(client, "openai/gpt-oss-120b", timeout=12).narrate(CONTEXT)
+    narration = await LLMGateway(client, "openai/gpt-oss-120b", timeout=12).narrate(CONTEXT)
     assert narration.summary == "The model predicts paid_in_full."
     assert narration.differences == ["Neighbor 1 ..."]                      # blank bullet dropped
     assert narration.model == "groq:openai/gpt-oss-120b"
@@ -70,7 +70,7 @@ async def test_request_and_parsed_answer():
 
 async def test_non_reasoning_model_gets_no_reasoning_effort():
     client = FakeClient(reply(GOOD))
-    await GroqNarrator(client, "llama-3.3-70b-versatile").narrate(CONTEXT)
+    await LLMGateway(client, "llama-3.3-70b-versatile").narrate(CONTEXT)
     assert "reasoning_effort" not in client.calls[0]
 
 
@@ -92,7 +92,7 @@ def test_prompt_forbids_invention_causation_and_decisions():
 ])
 async def test_api_errors_become_friendly_domain_errors(error, expected, message):
     with pytest.raises(expected, match=message):
-        await GroqNarrator(FakeClient(error), "openai/gpt-oss-120b", timeout=20).narrate(CONTEXT)
+        await LLMGateway(FakeClient(error), "openai/gpt-oss-120b", timeout=20).narrate(CONTEXT)
 
 
 @pytest.mark.parametrize("response, message", [
@@ -106,13 +106,13 @@ async def test_api_errors_become_friendly_domain_errors(error, expected, message
 ])
 async def test_bad_answers_are_narrator_failed(response, message):
     with pytest.raises(NarratorFailed, match=message):
-        await GroqNarrator(FakeClient(response), "m").narrate(CONTEXT)
+        await LLMGateway(FakeClient(response), "m").narrate(CONTEXT)
 
 
 # ---------- configuration ----------
 def test_build_groq_narrator_with_defaults():
     narrator = build_narrator("groq", "gsk_test", timeout=15)
-    assert isinstance(narrator, GroqNarrator)
+    assert isinstance(narrator, LLMGateway)
     assert (narrator.model, narrator.provider, narrator.timeout) == ("openai/gpt-oss-120b", "groq", 15)
     assert str(narrator.client.base_url).startswith("https://api.groq.com/openai/v1")
     assert narrator.client.max_retries == 0                                 # the timeout is the limit
@@ -132,13 +132,13 @@ async def test_unconfigured_narrator_answers_503(provider, key, model, reason):
 
 def test_other_provider_with_explicit_model():
     narrator = build_narrator("openrouter", "k", model="some/model")
-    assert isinstance(narrator, GroqNarrator) and narrator.model == "some/model"
+    assert isinstance(narrator, LLMGateway) and narrator.model == "some/model"
 
 
 async def test_typographic_hyphens_and_spaces_become_plain():
     """gpt-oss wrote "charged‑off" (non-breaking hyphen) in a live answer."""
     content = json.dumps({"summary": "charged‑off at 22.8 %", "differences": ["low‐doc loan"]})
-    narration = await GroqNarrator(FakeClient(reply(content)), "m").narrate(CONTEXT)
+    narration = await LLMGateway(FakeClient(reply(content)), "m").narrate(CONTEXT)
     assert narration.summary == "charged-off at 22.8 %"
     assert narration.differences == ["low-doc loan"]
 

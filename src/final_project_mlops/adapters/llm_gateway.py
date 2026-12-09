@@ -68,8 +68,8 @@ Return JSON with exactly these keys:
 """
 
 
-class GroqNarrator:
-    """Narrator port -> chat completion on an OpenAI-compatible API (Groq by default)."""
+class LLMGateway:
+    """LLM port -> chat completion on an OpenAI-compatible API (Groq by default)."""
 
     def __init__(self, client: Any, model: str, provider: str = "groq", timeout: float = 20.0,
                  max_tokens: int = 2000) -> None:
@@ -164,7 +164,7 @@ def _parse(content: str, model: str) -> Narration:
 
 
 def build_narrator(provider: str, api_key: str | None, model: str | None = None,
-                   timeout: float = 20.0) -> GroqNarrator | NoNarrator:
+                   timeout: float = 20.0) -> LLMGateway | NoNarrator:
     if provider not in PROVIDERS:
         return NoNarrator(f"LLM_PROVIDER must be one of {sorted(PROVIDERS)}, got {provider!r}")
     settings = PROVIDERS[provider]
@@ -173,4 +173,4 @@ def build_narrator(provider: str, api_key: str | None, model: str | None = None,
     if not (model or settings["model"]):
         return NoNarrator(f"Set LLM_MODEL in .env for LLM_PROVIDER={provider}.")
     client = AsyncOpenAI(api_key=api_key, base_url=settings["base_url"], timeout=timeout, max_retries=0)
-    return GroqNarrator(client, model or settings["model"], provider=provider, timeout=timeout)
+    return LLMGateway(client, model or settings["model"], provider=provider, timeout=timeout)

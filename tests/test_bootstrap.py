@@ -137,14 +137,14 @@ def fresh_narrator():
 
 
 def test_narrator_from_environment(monkeypatch, fresh_narrator):
-    from final_project_mlops.adapters.llm_gateway import GroqNarrator
+    from final_project_mlops.adapters.llm_gateway import LLMGateway
 
     monkeypatch.setenv("LLM_PROVIDER", "groq")
     monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
     monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "9")
     monkeypatch.delenv("LLM_MODEL", raising=False)
     narrator = bootstrap.get_narrator()
-    assert isinstance(narrator, GroqNarrator)
+    assert isinstance(narrator, LLMGateway)
     assert (narrator.model, narrator.timeout) == ("openai/gpt-oss-120b", 9.0)
 
 

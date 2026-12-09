@@ -49,7 +49,7 @@ flowchart LR
         repo["SqlPredictionRepository"]
         queue["CeleryTaskQueue"]
         arizegw["ArizeGateway"]
-        groq["GroqNarrator"]
+        groq["LLMGateway"]
     end
 
     mlflow[("MLflow<br/>model registry")]
